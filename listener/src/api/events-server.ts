@@ -1611,6 +1611,7 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
                     : NotificationType.WEBHOOK;
             }
           }
+          }
 
           }
 
