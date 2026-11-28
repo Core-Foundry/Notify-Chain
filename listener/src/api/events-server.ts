@@ -1543,6 +1543,7 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
             return;
           }
 
+
           if (data.contractAddress != null && !isValidStellarContractId(data.contractAddress)) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(
@@ -1610,6 +1611,8 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
                     : NotificationType.WEBHOOK;
             }
           }
+          }
+
           }
 
           let executeAt: Date;
