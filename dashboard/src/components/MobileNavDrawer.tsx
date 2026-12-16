@@ -26,7 +26,8 @@ export type Tab =
   | 'destinations'
   | 'rpc-benchmark'
   | 'transaction-trace'
-  | 'contract-detail';
+  | 'contract-detail'
+  | 'contract-comparison';
 
 export interface NavItem {
   id: Tab;
@@ -104,6 +105,11 @@ export const NAV_ITEMS: NavItem[] = [
     id: 'transaction-trace',
     label: 'Transaction Trace',
     group: 'Diagnostics',
+  },
+  {
+    id: 'contract-comparison',
+    label: 'Contract Comparison',
+    group: 'Monitoring',
   },
 ];
 
