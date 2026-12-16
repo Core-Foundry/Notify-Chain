@@ -9,16 +9,36 @@ export type DashboardColumnId =
   | 'ledger'
   | 'transaction';
 
+/**
+ * Supported auto-refresh intervals in milliseconds (#1286).
+ *
+ * `0` means auto-refresh is disabled; the user must trigger a manual refresh.
+ */
+export type RefreshIntervalMs = 0 | 15_000 | 30_000 | 60_000 | 300_000;
+
+export const REFRESH_INTERVAL_OPTIONS: readonly { value: RefreshIntervalMs; label: string }[] = [
+  { value: 0, label: 'Manual only' },
+  { value: 15_000, label: '15 s' },
+  { value: 30_000, label: '30 s' },
+  { value: 60_000, label: '1 min' },
+  { value: 300_000, label: '5 min' },
+];
+
+export const DEFAULT_REFRESH_INTERVAL_MS: RefreshIntervalMs = 15_000;
+
 export interface DashboardPreferences {
   density: DashboardDensity;
   visibleColumns: DashboardColumnId[];
   defaultSort: NotificationSortOption;
+  /** Auto-refresh interval in ms (0 = manual only). Defaults to 15 000 ms. */
+  refreshIntervalMs: RefreshIntervalMs;
 }
 
 export const DEFAULT_DASHBOARD_PREFERENCES: DashboardPreferences = {
   density: 'comfortable',
   visibleColumns: ['contract', 'event', 'kind', 'received', 'ledger', 'transaction'],
   defaultSort: 'newest',
+  refreshIntervalMs: DEFAULT_REFRESH_INTERVAL_MS,
 };
 
 const STORAGE_KEY = 'notify-chain:dashboard-preferences:v1';
@@ -30,6 +50,11 @@ const SORT_OPTIONS = new Set<NotificationSortOption>([
   'priority',
   'delivery_status',
 ]);
+const VALID_REFRESH_INTERVALS = new Set<RefreshIntervalMs>([0, 15_000, 30_000, 60_000, 300_000]);
+
+function validRefreshInterval(value: unknown): value is RefreshIntervalMs {
+  return typeof value === 'number' && VALID_REFRESH_INTERVALS.has(value as RefreshIntervalMs);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -70,6 +95,9 @@ export function normalizeDashboardPreferences(value: unknown): DashboardPreferen
     defaultSort: validSort(value.defaultSort)
       ? value.defaultSort
       : DEFAULT_DASHBOARD_PREFERENCES.defaultSort,
+    refreshIntervalMs: validRefreshInterval(value.refreshIntervalMs)
+      ? value.refreshIntervalMs
+      : DEFAULT_DASHBOARD_PREFERENCES.refreshIntervalMs,
   };
 }
 

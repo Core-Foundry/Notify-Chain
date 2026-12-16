@@ -15,6 +15,7 @@ import { ChannelDetailsPage } from './pages/ChannelDetailsPage';
 import { RpcBenchmarkPage } from './pages/RpcBenchmarkPage';
 import { NotificationDestinationsPage } from './pages/NotificationDestinationsPage';
 import { ContractDetailPage } from './pages/ContractDetailPage';
+import { ContractComparisonPage } from './pages/ContractComparisonPage';
 import { AuditHistoryPage } from './pages/AuditHistoryPage';
 import { AdminRouteGuard } from './components/AdminRouteGuard';
 import { TransactionTracePage } from './pages/TransactionTracePage';
@@ -376,6 +377,13 @@ function renderPanel(tab: Tab, events: any[]) {
         </ErrorBoundary>
       );
     }
+
+    case 'contract-comparison':
+      return (
+        <ErrorBoundary section="Contract Comparison">
+          <ContractComparisonPage />
+        </ErrorBoundary>
+      );
 
     default:
       return null;

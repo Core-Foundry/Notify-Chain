@@ -95,6 +95,8 @@ export function filterEvents(
   const fromMs = dateFrom ? new Date(dateFrom).getTime() : 0;
   // dateTo is inclusive: include the entire day
   const toMs = dateTo ? new Date(dateTo).getTime() + 86_399_999 : Infinity;
+  // Skip date filtering entirely when the range is inverted (#1283)
+  const dateFilterActive = fromMs <= toMs;
   const topicSet = new Set(topics.filter(Boolean));
 
   const filtered = events.filter((event) => {
@@ -106,7 +108,7 @@ export function filterEvents(
     if (status === 'read' && !event.read) return false;
     if (status === 'unread' && event.read) return false;
 
-    if (event.receivedAt < fromMs || event.receivedAt > toMs) return false;
+    if (dateFilterActive && (event.receivedAt < fromMs || event.receivedAt > toMs)) return false;
 
     if (normalizedTxHash && !event.txHash?.toLowerCase().includes(normalizedTxHash)) return false;
 
