@@ -28,7 +28,8 @@ export type Tab =
   | 'contract-detail'
   | 'event-detail';
   | 'transaction-trace'
-  | 'contract-detail';
+  | 'contract-detail'
+  | 'summary';
 
 export interface NavItem {
   id: Tab;
@@ -40,6 +41,11 @@ export const NAV_ITEMS: NavItem[] = [
   {
     id: 'explorer',
     label: 'Event Explorer',
+    group: 'Monitoring',
+  },
+  {
+    id: 'summary',
+    label: 'Activity Summary',
     group: 'Monitoring',
   },
   {

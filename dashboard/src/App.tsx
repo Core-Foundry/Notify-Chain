@@ -329,6 +329,13 @@ function renderPanel(tab: Tab) {
         </ErrorBoundary>
       );
 
+    case 'summary':
+      return (
+        <ErrorBoundary section="Activity Summary">
+          <ActivitySummaryPage />
+        </ErrorBoundary>
+      );
+
     case 'contract-detail': {
       const hash = window.location.hash.slice(1);
       const params = new URLSearchParams(hash.split('?')[1] || '');
