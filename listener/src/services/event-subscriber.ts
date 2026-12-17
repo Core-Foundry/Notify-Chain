@@ -18,6 +18,7 @@ import { NotificationExpirationService } from './notification-expiration';
 import { pollingMetrics } from './polling-metrics';
 import { RpcRateLimiter } from './rpc-rate-limiter';
 import { normalizeSorobanEvent } from './event-normalization';
+import { getNormalizationRuleRegistry } from './event-normalization-rules';
 import { provenanceDiagnostic, validateEventProvenance } from './event-provenance';
 import { EventQuarantineController } from './event-quarantine';
 import { StellarRpcManager } from './stellar-rpc-manager';
@@ -614,6 +615,7 @@ export class EventSubscriber {
     timer.start('decodeValidation');
     const normalized = normalizeSorobanEvent(event, {
       contractAddress: contractConfig.address,
+      rules: getNormalizationRuleRegistry(),
     });
     if (!normalized.ok) {
       timer.end('decodeValidation');
