@@ -29,6 +29,7 @@ import {
 import { safeLedgerRangeValidation } from '../utils/ledger-range-validator';
 import { eventLatencyStore, StageTimer, type EventLatencyRecord } from './event-latency-tracker';
 import { isSupportedEventSchemaVersion } from '../utils/event-schema-version';
+import { ContractSubscriptionRegistry } from './contract-subscription-registry';
 
 type RpcEvent = StellarSDK.rpc.Api.EventResponse;
 
@@ -39,6 +40,13 @@ export interface EventSubscriberOptions {
    * metadata. Defaults to an RPC-backed resolver.
    */
   transactionMetadataResolver?: TransactionMetadataResolver;
+  /**
+   * Runtime registry of supported contract monitoring configurations (#1317).
+   * When provided, the polling loop reads the registry's current contents on
+   * every cycle instead of the boot-time config array, so contracts registered
+   * through the registry API are monitored without a restart.
+   */
+  contractRegistry?: ContractSubscriptionRegistry;
 }
 
 export class EventSubscriber {
@@ -67,6 +75,7 @@ export class EventSubscriber {
     { retrievalMs?: number; validationMs?: number }
   >();
   private readonly transactionMetadataResolver: TransactionMetadataResolver;
+  private readonly contractRegistry: ContractSubscriptionRegistry | null;
 
   constructor(
     config: Config,
@@ -113,6 +122,18 @@ export class EventSubscriber {
     this.transactionMetadataResolver =
       options.transactionMetadataResolver ??
       new TransactionMetadataResolver({ source: this.createDefaultMetadataSource() });
+    this.contractRegistry = options.contractRegistry ?? null;
+  }
+
+  /**
+   * The currently supported contract monitoring configurations. Read per
+   * polling cycle (not cached) so registry registrations are reflected in the
+   * listener's supported subscription model without a restart (#1317).
+   */
+  private getMonitoredContracts(): ContractConfig[] {
+    return this.contractRegistry
+      ? this.contractRegistry.getContractConfigs()
+      : this.config.contractAddresses;
   }
 
   /**
@@ -168,9 +189,11 @@ export class EventSubscriber {
       return;
     }
 
+    const monitoredContracts = this.getMonitoredContracts();
+
     let restored = 0;
 
-    for (const contractConfig of this.config.contractAddresses) {
+    for (const contractConfig of monitoredContracts) {
       try {
         const record = await this.deduplicationService.getLastCursor(contractConfig.address);
         if (record) {
@@ -191,7 +214,7 @@ export class EventSubscriber {
     }
 
     logger.info('Checkpoint restore complete', {
-      contractsConfigured: this.config.contractAddresses.length,
+      contractsConfigured: monitoredContracts.length,
       contractsRestored: restored,
     });
   }
@@ -230,10 +253,11 @@ export class EventSubscriber {
   }
 
   private async checkForEvents(requestId: string = generateRequestId()): Promise<void> {
-    const totalContracts = this.config.contractAddresses.length;
+    const monitoredContracts = this.getMonitoredContracts();
+    const totalContracts = monitoredContracts.length;
     let failureCount = 0;
 
-    for (const contractConfig of this.config.contractAddresses) {
+    for (const contractConfig of monitoredContracts) {
       try {
         const retrievalTimer = new StageTimer();
         retrievalTimer.start('retrieval');
