@@ -190,6 +190,15 @@ Returns all stored contract events, newest first.
 | Name  | Type   | Required | Description                                                |
 | ----- | ------ | -------- | ---------------------------------------------------------- |
 | limit | number | No       | Maximum number of events to return (default: 20, max: 100) |
+| format | string | No      | `json` (default), `ndjson` or `csv`; see below             |
+
+**Output formats.** `GET /api/events` and `GET /api/events/history` accept `?format=` (case-insensitive):
+
+- `json` (default): the `{ success, data }` envelope shown below.
+- `ndjson`: `Content-Type: application/x-ndjson`, one event object per line. Each object has the same fields as in `json`; there is no envelope or `count`.
+- `csv`: `Content-Type: text/csv` (RFC 4180, CRLF line endings), with a header row `eventId,contractAddress,eventName,ledger,type,topic,value,txHash,receivedAt`. Field names and values match `json`. `topic` is a JSON array string, null or missing values are empty fields (an empty string is `""`), and the nested `txMetadata` / `rawPayload` objects are omitted.
+
+Any other value returns `400` with `"Unsupported format \"<value>\""` and `details.supportedFormats: ["json", "ndjson", "csv"]`.
 
 **Response `200`**
 
