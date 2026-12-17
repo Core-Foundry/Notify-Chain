@@ -871,9 +871,39 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
       const paginationParams = normalizePaginationParams(
         parsedLimit !== undefined && !Number.isNaN(parsedLimit) ? parsedLimit : undefined
       );
-      const events = eventRegistry.getEvents(paginationParams.limit);
+      const fieldsParam = url.searchParams.get('fields');
+      let selectedFields: string[] | undefined;
+      if (fieldsParam !== null) {
+        selectedFields = fieldsParam.split(',').map((f) => f.trim()).filter(Boolean);
+        const allowed = new Set([
+          'eventId', 'contractAddress', 'eventName', 'ledger', 'type',
+          'topic', 'value', 'txHash', 'receivedAt', 'notificationStatus', 'relatedNotificationId',
+        ]);
+        const invalid = selectedFields.filter((f) => !allowed.has(f));
+        if (invalid.length > 0) {
+          sendErr(res, 400, 'Invalid fields requested', ErrorCode.BAD_REQUEST, {
+            invalid,
+            allowed: Array.from(allowed),
+          });
+          return;
+        }
+        if (selectedFields.length === 0) {
+          sendErr(res, 400, 'fields must include at least one field', ErrorCode.BAD_REQUEST);
+          return;
+        }
+      }
+      const events = eventRegistry.getEvents(paginationParams.limit).map((event) => {
+        if (!selectedFields) return event;
+        const picked: Record<string, unknown> = {};
+        for (const field of selectedFields) {
+          if (field in (event as Record<string, unknown>)) {
+            picked[field] = (event as Record<string, unknown>)[field];
+          }
+        }
+        return picked;
+      });
 
-      logger.info('Handling GET /api/events', { requestId, correlationId, limit: paginationParams.limit });
+      logger.info('Handling GET /api/events', { requestId, correlationId, limit: paginationParams.limit, fields: selectedFields });
 
       sendOk(res, 200, { count: eventRegistry.count(), events });
 
