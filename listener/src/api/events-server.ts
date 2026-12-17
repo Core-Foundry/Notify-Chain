@@ -30,6 +30,7 @@ import { TemplateService } from '../services/template-service';
 import { handleTemplateRoutes } from './template-routes';
 import { sendOk, sendErr, sendJson, ErrorCode } from '../utils/response';
 import { normalizePaginationParams } from '../utils/pagination';
+import { resolveEventOutputFormat, sendEvents, sendUnsupportedFormat } from './event-serializers';
 import {
   handleApiError,
   handleOperationalError,
@@ -93,7 +94,6 @@ import { handleArchiveRequest } from './archive-api';
 import { handleBackfillRequest } from './backfill-api';
 import type { LedgerRangeBackfillController } from '../services/ledger-range-backfill';
 import { handleDeliveryMetricsRequest } from './delivery-metrics-api';
-import { resolveEventOutputFormat, sendEvents, sendUnsupportedFormat } from './event-serializers';
 import { ArchiveStore } from '../services/archive-store';
 import { ArchiveService } from '../services/archive-service';
 import { NotificationMetricsStore } from '../services/notification-metrics-store';
