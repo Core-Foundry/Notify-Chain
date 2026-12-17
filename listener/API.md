@@ -155,6 +155,46 @@ Reports the current indexing lag between the local event registry and the Stella
 
 ---
 
+### GET /api/indexing/source-health
+
+Classifies the event source (the configured Stellar RPC) as `healthy`, `stale` or `unavailable`. A successful RPC response is not enough to be healthy: the ledger it reports must also be recent. Each request probes `getLatestLedger` with a 5 s timeout.
+
+**Response `200`** (always 200; read `status`)
+
+```json
+{
+  "status": "stale",
+  "checkedAt": "2026-12-17T12:00:00.000Z",
+  "latestLedger": 54321,
+  "latestLedgerClosedAt": "2026-12-17T11:50:00.000Z",
+  "ledgerAgeMs": 600000,
+  "staleAfterMs": 60000,
+  "detail": "Latest ledger 54321 is 600s old (limit 60s)."
+}
+```
+
+| Field                | Type         | Description                                                        |
+| -------------------- | ------------ | ------------------------------------------------------------------ |
+| status               | string       | `"healthy"`, `"stale"` or `"unavailable"` (rules below)            |
+| checkedAt            | string       | ISO 8601 time of this probe                                        |
+| latestLedger         | number\|null | Latest ledger the RPC reported; `null` when `unavailable`          |
+| latestLedgerClosedAt | string\|null | When that ledger closed, if the RPC reported `closeTime`           |
+| ledgerAgeMs          | number\|null | Age of the latest ledger in ms; `null` when unknown                |
+| staleAfterMs         | number       | Age above which the source counts as stale (default 60 000)        |
+| detail               | string\|null | Why the source is not healthy; `null` when healthy                 |
+
+**Classification rules** (`src/services/event-source-health.ts`):
+
+1. `"unavailable"` — the RPC could not be reached, timed out, returned an error, or answered without a positive integer ledger `sequence`. No events can be read.
+2. `"stale"` — the RPC answered, but its latest ledger is older than `staleAfterMs`. Requests succeed but return old data, so new events are not arriving.
+3. `"healthy"` — the RPC answered with a ledger no older than `staleAfterMs`.
+
+Ledger age is `now - closeTime` of the latest ledger. If the RPC omits `closeTime`, the age is how long the same `sequence` has been reported across probes. A sequence seen for the first time counts as fresh, because one probe cannot tell whether it is stuck. Stellar closes a ledger roughly every 5 s, so 60 s is about 12 missed ledgers.
+
+This reports the source itself. Whether the listener has kept up with that source is reported by `GET /api/indexing/health`.
+
+---
+
 ### GET /api/notifications/health
 
 Returns the last report produced by the notification health monitor.
