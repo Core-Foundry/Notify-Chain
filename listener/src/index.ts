@@ -83,7 +83,7 @@ async function main() {
     logger.info('Initializing database');
     const db = await initializeDatabase(config.databasePath);
 
-    deduplicationService = new EventDeduplicationService(db);
+    deduplicationService = new EventDeduplicationService(db, { network: config.stellarNetwork });
     ledgerRangeBackfill = new LedgerRangeBackfillController({
       rpcUrl: config.stellarRpcUrl,
       contractConfigs: config.contractAddresses,

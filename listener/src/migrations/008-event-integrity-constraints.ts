@@ -2,9 +2,9 @@
  * Migration 008 — event integrity constraints (issue #1121).
  *
  * Adds database-level guarantees for event data:
- *   - UNIQUE (contract_address, event_id) on processed_events, so the same
- *     on-chain event can never be recorded twice even if a writer bypasses
- *     the fingerprint column.
+ *   - UNIQUE (network, contract_address, event_id) on processed_events, so
+ *     the same on-chain event cannot be recorded twice while identical event
+ *     IDs on different networks remain isolated.
  *   - event_processing_timings (issue #1120), a child of processed_events
  *     with a FOREIGN KEY (ON DELETE CASCADE) and one row per event.
  *   - api_idempotency_keys (issue #1114), UNIQUE (scope, idempotency_key).
@@ -12,7 +12,7 @@
  * Safety:
  *   - Purely additive: no table is rebuilt and no row is modified or deleted.
  *   - Existing data is audited first. If processed_events already holds
- *     duplicate (contract_address, event_id) rows the migration aborts and
+ *     duplicate (network, contract_address, event_id) rows the migration aborts and
  *     names the count, leaving every row in place for an operator to resolve.
  *   - The runner executes `up` inside a transaction, so any failure rolls the
  *     whole migration back.
@@ -50,32 +50,41 @@ async function tableExists(db: sqlite3.Database, table: string): Promise<boolean
   return count > 0;
 }
 
+async function hasNetworkColumn(db: sqlite3.Database): Promise<boolean> {
+  const columns = (await getRows(db, 'PRAGMA table_info(processed_events)')) as Array<{ name?: string }>;
+  return columns.some((column) => column.name === 'network');
+}
+
 export const DUPLICATE_PROCESSED_EVENTS_SQL = `SELECT COUNT(*) AS count FROM (
   SELECT 1 FROM processed_events
-  GROUP BY contract_address, event_id HAVING COUNT(*) > 1
+  GROUP BY network, contract_address, event_id HAVING COUNT(*) > 1
 )`;
 
 const migration = {
-  id: '008',
+  id: '009',
   name: 'event-integrity-constraints',
   up: async (db: sqlite3.Database) => {
     if (!(await tableExists(db, 'processed_events'))) {
-      throw new Error('Migration 008 requires the processed_events table');
+      throw new Error('Migration 009 requires the processed_events table');
+    }
+    if (!(await hasNetworkColumn(db))) {
+      await run(db, "ALTER TABLE processed_events ADD COLUMN network TEXT NOT NULL DEFAULT 'unknown'");
     }
 
     const duplicates = await getCount(db, DUPLICATE_PROCESSED_EVENTS_SQL);
     if (duplicates > 0) {
       throw new Error(
-        `Migration 008 aborted: processed_events has ${duplicates} duplicate (contract_address, event_id) group(s). ` +
+        `Migration 009 aborted: processed_events has ${duplicates} duplicate (network, contract_address, event_id) group(s). ` +
           'Resolve them (keep one row per event) and re-run; no data was changed.',
       );
     }
 
     await run(
       db,
-      `CREATE UNIQUE INDEX IF NOT EXISTS ux_processed_events_contract_event
-         ON processed_events(contract_address, event_id)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS ux_processed_events_network_contract_event
+        ON processed_events(network, contract_address, event_id)`,
     );
+     await run(db, 'DROP INDEX IF EXISTS ux_processed_events_contract_event');
 
     await run(
       db,
@@ -136,7 +145,12 @@ const migration = {
     await run(db, 'DROP TABLE IF EXISTS api_idempotency_keys');
     await run(db, 'DROP INDEX IF EXISTS idx_event_processing_timings_recorded_at');
     await run(db, 'DROP TABLE IF EXISTS event_processing_timings');
-    await run(db, 'DROP INDEX IF EXISTS ux_processed_events_contract_event');
+    await run(db, 'DROP INDEX IF EXISTS ux_processed_events_network_contract_event');
+    await run(
+      db,
+      `CREATE UNIQUE INDEX IF NOT EXISTS ux_processed_events_contract_event
+         ON processed_events(contract_address, event_id)`,
+    );
   },
 };
 

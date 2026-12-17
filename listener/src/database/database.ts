@@ -425,34 +425,42 @@ export class Database {
    * Event-table uniqueness that cannot live in schema.sql (issue #1121).
    *
    * `CREATE UNIQUE INDEX` fails outright when existing rows already violate
-   * it, which would block startup. The duplicate audit runs first: a clean
-   * table gets the constraint, while a table with legacy duplicates keeps
-   * every row and logs the conflict for an operator to resolve (migration
-   * 008 performs the same audit and refuses to proceed).
+   * it, which would block startup. The duplicate audit runs first. Legacy
+   * duplicates abort bootstrap so writes cannot continue without the
+   * guarantee; the surrounding schema transaction preserves every row for an
+   * operator to resolve.
    */
   private async applyEventIntegrityConstraints(): Promise<void> {
-    const existing = await this.get<{ name: string }>(
-      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ux_processed_events_contract_event'",
+    const networkIndex = await this.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ux_processed_events_network_contract_event'",
     );
-    if (existing) return;
+    if (networkIndex) {
+      await this.run('DROP INDEX IF EXISTS ux_processed_events_contract_event');
+      return;
+    }
 
     const duplicates = await this.get<{ count: number }>(
       `SELECT COUNT(*) AS count FROM (
          SELECT 1 FROM processed_events
-         GROUP BY contract_address, event_id HAVING COUNT(*) > 1
+         GROUP BY network, contract_address, event_id HAVING COUNT(*) > 1
        )`,
     );
     if ((duplicates?.count ?? 0) > 0) {
-      logger.error('processed_events has duplicate (contract_address, event_id) rows; unique constraint not applied', {
-        duplicateGroups: duplicates?.count,
-      });
-      return;
+      logger.error(
+        'processed_events has duplicate (network, contract_address, event_id) rows; unique constraint not applied',
+        { duplicateGroups: duplicates?.count },
+      );
+      throw new Error(
+        `Cannot apply processed_events uniqueness: found ${duplicates?.count} duplicate (network, contract_address, event_id) group(s). ` +
+          'Resolve the duplicates and restart; existing rows were not changed.',
+      );
     }
 
     await this.run(
-      `CREATE UNIQUE INDEX IF NOT EXISTS ux_processed_events_contract_event
-         ON processed_events(contract_address, event_id)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS ux_processed_events_network_contract_event
+         ON processed_events(network, contract_address, event_id)`,
     );
+    await this.run('DROP INDEX IF EXISTS ux_processed_events_contract_event');
   }
 
   /**

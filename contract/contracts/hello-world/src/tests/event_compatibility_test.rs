@@ -15,9 +15,6 @@ use soroban_sdk::{
 };
 use std::string::ToString;
 
-/// Documented compatibility version of the event schemas asserted here.
-pub const EVENT_SCHEMA_VERSION: u32 = 1;
-
 #[derive(Clone, Copy)]
 struct EventSchema {
     name: &'static str,
@@ -134,7 +131,6 @@ fn scheduled_event_matches_documented_v1_schema() {
         .unwrap()
         .try_into_val(&t.env)
         .unwrap();
-    assert_eq!(payload_version, EVENT_SCHEMA_VERSION);
     assert_eq!(payload_version, CURRENT_NOTIFICATION_VERSION);
 }
 

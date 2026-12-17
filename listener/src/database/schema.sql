@@ -300,9 +300,9 @@ CREATE INDEX IF NOT EXISTS idx_processed_events_ledger_contract
 -- Supports isolating/querying events by network (#1168)
 CREATE INDEX IF NOT EXISTS idx_processed_events_network
   ON processed_events(network);
--- (contract_address, event_id) uniqueness is enforced by the guarded
--- ux_processed_events_contract_event index created in Database bootstrap and
--- migration 008, which first audit existing rows for duplicates (#1121).
+-- (network, contract_address, event_id) uniqueness is enforced by the guarded
+-- ux_processed_events_network_contract_event index created in Database
+-- bootstrap and migration 009 after auditing existing rows (#1121/#1168).
 
 -- Per-stage processing latency for an event (#1120). One row per
 -- processed_events record; a NULL stage means it was not measured. Holds
