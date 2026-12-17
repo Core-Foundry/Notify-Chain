@@ -21,6 +21,9 @@ interface UseKeyboardShortcutsOptions {
   onToggleTheme: () => void;
   onOpenCommandPalette?: () => void;
   onRefresh?: () => void;
+  onNextEvent?: () => void;
+  onPrevEvent?: () => void;
+  onOpenSelectedEvent?: () => void;
   helpOpen: boolean;
   onToggleHelp: () => void;
   onCloseHelp: () => void;
@@ -40,6 +43,9 @@ export function useKeyboardShortcuts({
   onToggleTheme,
   onOpenCommandPalette,
   onRefresh,
+  onNextEvent,
+  onPrevEvent,
+  onOpenSelectedEvent,
   helpOpen,
   onToggleHelp,
   onCloseHelp,
@@ -97,6 +103,27 @@ export function useKeyboardShortcuts({
         onRefresh();
         return;
       }
+
+      // Event list navigation (Event Explorer)
+      if (activeTab === 'explorer') {
+        if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'J') {
+          e.preventDefault();
+          onNextEvent?.();
+          return;
+        }
+        if (e.key === 'ArrowUp' || e.key === 'k' || e.key === 'K') {
+          e.preventDefault();
+          onPrevEvent?.();
+          return;
+        }
+        if (e.key === 'Enter') {
+          if (onOpenSelectedEvent) {
+            e.preventDefault();
+            onOpenSelectedEvent();
+          }
+          return;
+        }
+      }
     },
     [
       activeTab,
@@ -104,6 +131,9 @@ export function useKeyboardShortcuts({
       onToggleTheme,
       onOpenCommandPalette,
       onRefresh,
+      onNextEvent,
+      onPrevEvent,
+      onOpenSelectedEvent,
       helpOpen,
       onToggleHelp,
       onCloseHelp,
