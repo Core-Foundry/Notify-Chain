@@ -45,6 +45,7 @@ import {
 } from './services/api-idempotency-service';
 import { DestinationService } from './services/destination-service';
 import { SecurityAuditService } from './services/security-audit';
+import { ContractSubscriptionRegistry } from './services/contract-subscription-registry';
 
 dotenv.config();
 
@@ -53,6 +54,13 @@ const PROCESS_START_TIME = Date.now();
 async function main() {
   const config = loadConfig();
   validateConfig(config);
+
+  // Runtime registry of monitored contracts (#1317). Seeded from static env
+  // config; grows through the /api/contracts registration API and is read by
+  // the polling subscriber each cycle.
+  const contractRegistry = new ContractSubscriptionRegistry({
+    contractConfigs: config.contractAddresses,
+  });
 
   let scheduler: NotificationScheduler | null = null;
   let retryScheduler: RetryScheduler | null = null;
@@ -246,6 +254,7 @@ async function main() {
     stellarNetwork: config.stellarNetwork,
     stellarNetworkPassphrase: config.stellarNetworkPassphrase,
     contractAddresses: config.contractAddresses,
+    contractRegistry,
     discordWebhookUrl: config.discord?.webhookUrl,
     notificationAPI,
     templateService,
@@ -277,7 +286,9 @@ async function main() {
     healthMonitor.start();
   }
 
-  subscriber = new EventSubscriber(config, deduplicationService ?? undefined);
+  subscriber = new EventSubscriber(config, deduplicationService ?? undefined, {
+    contractRegistry,
+  });
   await subscriber.start();
 
   let isShuttingDown = false;

@@ -16,6 +16,8 @@ import {
   DestinationValidationError,
 } from '../services/destination-service';
 import { handleDestinationRoutes, resolveDestinationOwnerId } from './destinations-api';
+import { handleContractRoutes } from './contracts-api';
+import { ContractSubscriptionRegistry } from '../services/contract-subscription-registry';
 import { authorizeRequest, type AuthPrincipal } from './api-key-auth';
 import { NotificationType } from '../types/scheduled-notification';
 import { ScheduleValidationError, toScheduleValidationResponse } from '../services/schedule-validator';
@@ -127,6 +129,12 @@ export interface EventsServerOptions {
   stellarNetwork?: string;
   stellarNetworkPassphrase?: string;
   contractAddresses?: ContractConfig[];
+  /**
+   * Runtime registry of supported contract monitoring configurations (#1317).
+   * When provided it supersedes {@link EventsServerOptions.contractAddresses}
+   * for the status endpoint and serves the /api/contracts registry API.
+   */
+  contractRegistry?: ContractSubscriptionRegistry | null;
   discordWebhookUrl?: string;
   webhookSecrets?: WebhookSecret[];
   apiKeys?: Array<{ key: string; name?: string }>;
@@ -382,8 +390,11 @@ async function buildStatusResponse(options: EventsServerOptions): Promise<{
   }>;
   timestamp: string;
 }> {
+  const contractConfigsForStatus = options.contractRegistry
+    ? options.contractRegistry.getContractConfigs()
+    : (options.contractAddresses ?? []);
   const contractStatuses = await Promise.all(
-    (options.contractAddresses ?? []).map(async (contractConfig) => {
+    contractConfigsForStatus.map(async (contractConfig) => {
       const status = await getContractPauseStatus(contractConfig.address, options.stellarRpcUrl);
       return {
         address: contractConfig.address,
@@ -746,6 +757,16 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         credentialService: options.credentialService,
         apiKeys: options.apiKeys,
         requireAuthentication: options.requireDestinationAuth,
+      })
+    ) {
+      return;
+    }
+
+    if (
+      await handleContractRoutes(req, res, url, {
+        contractRegistry: options.contractRegistry,
+        credentialService: options.credentialService,
+        apiKeys: options.apiKeys,
       })
     ) {
       return;
