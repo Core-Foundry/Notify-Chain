@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EventFiltersBar } from '../components/EventFiltersBar';
 import { NotificationSearchBar } from '../components/NotificationSearchBar';
 import { WalletConnectButton } from '../components/WalletConnectButton';
@@ -25,6 +25,7 @@ import { fetchEvents, fetchStatus, type ContractStatus } from '../services/event
 import { resolveIndexingHealthUrl } from '../services/indexingHealthApi';
 import { resolveNotificationHealthUrl } from '../services/notificationHealthApi';
 import { generateMockEvents } from '../utils/eventData';
+import { exportSelectedEvents, type EventExportFormat } from '../utils/eventExport';
 import { restoreWalletSession } from '../services/wallet';
 import type { BlockchainEvent } from '../types/event';
 import { useWalletAccountSync } from '../hooks/useWalletAccountSync';
@@ -96,6 +97,11 @@ export function EventExplorerPage() {
   );
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [selectedEventIds, setSelectedEventIds] = useState<Set<string>>(new Set());
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [focusedIndex, setFocusedIndex] = useState(-1);
+  const tableRegionRef = useRef<HTMLDivElement | null>(null);
+
   // Event id from a shared link that does not match any loaded event (#1153).
   const [missingEventId, setMissingEventId] = useState<string | null>(null);
   const [dashboardPreferences, setDashboardPreferences] =
@@ -223,7 +229,6 @@ export function EventExplorerPage() {
         setEvents(remoteEvents);
         markSyncSuccess();
       })
-      .catch(() => {
       .catch((requestError) => {
         setEvents(generateMockEvents(DEFAULT_EVENT_COUNT));
         const message = requestError instanceof Error ? requestError.message : String(requestError);
@@ -362,6 +367,94 @@ export function EventExplorerPage() {
   const handleContractClick = useCallback((contractAddress: string) => {
     window.location.hash = `contract-detail?address=${contractAddress}`;
   }, []);
+
+  const handleToggleSelectEvent = useCallback((eventId: string, selected: boolean) => {
+    setSelectedEventIds((prev) => {
+      const next = new Set(prev);
+      if (selected) next.add(eventId);
+      else next.delete(eventId);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSelectAll = useCallback((selected: boolean) => {
+    setSelectedEventIds((prev) => {
+      const next = new Set(prev);
+      for (const e of currentPageEvents) {
+        if (selected) next.add(e.eventId);
+        else next.delete(e.eventId);
+      }
+      return next;
+    });
+  }, [currentPageEvents]);
+
+  const handleExportSelected = useCallback((format: EventExportFormat) => {
+    const selected = events.filter((e) => selectedEventIds.has(e.eventId));
+    if (selected.length === 0) {
+      setExportNotice('Select at least one event to export.');
+      return;
+    }
+    exportSelectedEvents(selected, format);
+    setExportNotice(null);
+  }, [events, selectedEventIds]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedEventIds(new Set());
+    setExportNotice(null);
+  }, []);
+
+  useEffect(() => {
+    if (currentPageEvents.length === 0) { setFocusedIndex(-1); return; }
+    setFocusedIndex((prev) => (prev >= 0 && prev < currentPageEvents.length ? prev : 0));
+  }, [currentPageEvents]);
+
+  useEffect(() => {
+    if (focusedIndex < 0) return;
+    const row = tableRegionRef.current?.querySelector<HTMLElement>(`[data-event-index="${focusedIndex}"]`);
+    row?.focus();
+  }, [focusedIndex, currentPageEvents]);
+
+  const handleNextEvent = useCallback(() => {
+    setFocusedIndex((i) => {
+      const max = currentPageEvents.length - 1;
+      if (max < 0) return -1;
+      return i >= max ? 0 : i + 1;
+    });
+  }, [currentPageEvents.length]);
+
+  const handlePrevEvent = useCallback(() => {
+    setFocusedIndex((i) => {
+      const max = currentPageEvents.length - 1;
+      if (max < 0) return -1;
+      return i <= 0 ? max : i - 1;
+    });
+  }, [currentPageEvents.length]);
+
+  const handleOpenFocusedEvent = useCallback(() => {
+    const event = currentPageEvents[focusedIndex];
+    if (event) handleSelectEvent(event);
+  }, [currentPageEvents, focusedIndex, handleSelectEvent]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const inRegion = !!target && !!tableRegionRef.current?.contains(target);
+      if (!inRegion && target !== document.body) {
+        // allow when no specific control focused except page-level navigation
+      }
+      if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'J') { e.preventDefault(); handleNextEvent(); }
+      else if (e.key === 'ArrowUp' || e.key === 'k' || e.key === 'K') { e.preventDefault(); handlePrevEvent(); }
+      else if (e.key === 'Enter') {
+        const active = document.activeElement as HTMLElement | null;
+        if (active?.dataset?.eventIndex != null) { e.preventDefault(); handleOpenFocusedEvent(); }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNextEvent, handlePrevEvent, handleOpenFocusedEvent]);
 
   const handleDismissMissingEvent = useCallback(() => {
     setMissingEventId(null);
@@ -522,17 +615,71 @@ export function EventExplorerPage() {
         )}
       </div>
 
+      {currentPageEvents.length > 0 && (
+        <section className="event-export-bar" aria-label="Export selected events">
+          <div className="event-export-bar__left">
+            <label className="event-export-bar__select-all">
+              <input
+                type="checkbox"
+                checked={currentPageEvents.length > 0 && currentPageEvents.every((e) => selectedEventIds.has(e.eventId))}
+                onChange={(e) => handleToggleSelectAll(e.target.checked)}
+                aria-label="Select all events on page"
+              />
+              <span>Select page</span>
+            </label>
+            <span className="event-export-bar__count">{selectedEventIds.size} selected</span>
+            {exportNotice && <span className="event-export-bar__notice" role="status">{exportNotice}</span>}
+          </div>
+          <div className="event-export-bar__actions">
+            <button type="button" className="btn-secondary" onClick={() => handleExportSelected('json')} disabled={selectedEventIds.size === 0}>Export JSON</button>
+            <button type="button" className="btn-secondary" onClick={() => handleExportSelected('csv')} disabled={selectedEventIds.size === 0}>Export CSV</button>
+            <button type="button" className="btn-secondary" onClick={handleClearSelection} disabled={selectedEventIds.size === 0}>Clear</button>
+          </div>
+        </section>
+      )}
+
       {isInitialLoading && filteredEvents.length === 0 ? (
         <EventExplorerSkeleton rows={Math.min(limit, 8)} />
       ) : currentPageEvents.length > 0 ? (
-        <EventExplorerTable
-          events={currentPageEvents}
-          onSelectEvent={handleSelectEvent}
-          contractStatuses={contractStatuses}
-          onContractClick={handleContractClick}
-          density={dashboardPreferences.density}
-          visibleColumns={dashboardPreferences.visibleColumns}
-        />
+        <>
+          <div ref={tableRegionRef}>
+            <p className="event-explorer__keyboard-hint">Tip: use J/K or ↑/↓ to move focus, Enter to open details.</p>
+            <div className="event-select-list" aria-label="Select events for export">
+              {currentPageEvents.map((event, index) => (
+                <label
+                  key={`sel-${event.eventId}`}
+                  className={`event-select-list__item${focusedIndex === index ? ' event-select-list__item--focused' : ''}`}
+                  data-event-index={index}
+                  tabIndex={focusedIndex === index ? 0 : -1}
+                  onFocus={() => setFocusedIndex(index)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && e.target === e.currentTarget) {
+                      e.preventDefault();
+                      handleSelectEvent(event);
+                    }
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedEventIds.has(event.eventId)}
+                    onChange={(e) => handleToggleSelectEvent(event.eventId, e.target.checked)}
+                    aria-label={`Select event ${event.eventName ?? event.type} ${event.eventId}`}
+                  />
+                  <span className="event-select-list__label">{index + 1}. {event.eventName ?? event.type}</span>
+                  <span className="event-select-list__meta">{event.eventId.slice(0, 10)}</span>
+                </label>
+              ))}
+            </div>
+            <EventExplorerTable
+              events={currentPageEvents}
+              onSelectEvent={handleSelectEvent}
+              contractStatuses={contractStatuses}
+              onContractClick={handleContractClick}
+              density={dashboardPreferences.density}
+              visibleColumns={dashboardPreferences.visibleColumns}
+            />
+          </div>
+        </>
       ) : (
         <EmptyState
           size="compact"
