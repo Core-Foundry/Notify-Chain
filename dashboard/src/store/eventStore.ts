@@ -71,7 +71,6 @@ export const useEventStore = create<EventStoreState>(
       dateFrom: '',
       dateTo: '',
       txHash: '',
-      sortBy: loadPersistedSort(),
       topics: [],
       sortBy: loadDashboardPreferences().defaultSort,
     },

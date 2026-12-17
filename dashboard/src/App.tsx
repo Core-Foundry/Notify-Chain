@@ -18,6 +18,7 @@ import { ContractDetailPage } from './pages/ContractDetailPage';
 import { AuditHistoryPage } from './pages/AuditHistoryPage';
 import { AdminRouteGuard } from './components/AdminRouteGuard';
 import { TransactionTracePage } from './pages/TransactionTracePage';
+import { BookmarksPage } from './pages/BookmarksPage';
 
 import { ThemeToggle } from './components/ThemeToggle';
 import { CommandPalette } from './components/CommandPalette';
@@ -31,6 +32,7 @@ import { KeyboardShortcutsHelp } from './components/KeyboardShortcutsHelp';
 import { DeliveryHeatmap } from './components/DeliveryHeatmap';
 import { useEventStore } from './store/eventStore';
 import { SyncStatus } from './components/SyncStatus';
+import { NetworkContextIndicator } from './components/NetworkContextIndicator';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { DashboardLayout } from './layouts/DashboardLayout';
 import { EmptyState } from './components/EmptyState';
@@ -205,6 +207,7 @@ export function App() {
         onTabKeyDown={handleTabKeyDown}
         themeBar={
           <>
+            <NetworkContextIndicator />
             <SyncStatus />
             <TimezoneSelector />
             <ThemeToggle
@@ -253,6 +256,13 @@ function renderPanel(tab: Tab, events: any[]) {
             <EventExplorerPage />
             <DeliveryHeatmap events={events} />
           </>
+        </ErrorBoundary>
+      );
+
+    case 'bookmarks':
+      return (
+        <ErrorBoundary section="Bookmarks">
+          <BookmarksPage />
         </ErrorBoundary>
       );
 

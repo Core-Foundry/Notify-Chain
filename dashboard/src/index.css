@@ -9658,3 +9658,73 @@ textarea {
   background: #fff;
   color: #1a1a2e;
 }
+
+/* ── Network context indicator (#1288) ─────────────────────────────────── */
+.network-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.network-context__dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; }
+.network-context--testnet .network-context__dot { background: #fbbc04; }
+.network-context--mainnet .network-context__dot { background: #34a853; }
+.network-context--futurenet .network-context__dot { background: #a142f4; }
+.network-context--unknown { border-style: dashed; }
+.network-context__raw,
+.network-context__no-explorer { opacity: 0.7; }
+.network-context__link { color: inherit; text-decoration: underline; }
+[data-theme='light'] .network-context { border-color: rgba(0, 0, 0, 0.2); }
+
+/* ── Event bookmarks (#1294) ───────────────────────────────────────────── */
+.bookmark-btn {
+  background: none;
+  border: 0;
+  padding: 2px 6px;
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  color: inherit;
+}
+.bookmark-btn--active { color: #fbbc04; }
+.bookmark-btn:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.bookmarks__header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px; }
+.bookmarks__header h1 { margin: 0; font-size: 1.4rem; flex: 1 1 100%; }
+.bookmarks__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.bookmarks__item {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 16px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px;
+}
+.bookmarks__main { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.bookmarks__meta { font-size: 0.85rem; opacity: 0.75; }
+.bookmarks__badge { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; border: 1px dashed currentColor; opacity: 0.8; }
+.bookmarks__actions { display: flex; gap: 12px; align-items: center; }
+.bookmarks__link { color: inherit; text-decoration: underline; }
+
+/* ── Saved event queries (#1290) ───────────────────────────────────────── */
+.saved-queries { margin: 12px 0; display: grid; gap: 8px; }
+.saved-queries__form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.saved-queries__list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.saved-queries__item { display: flex; align-items: center; gap: 6px; }
+.saved-queries__apply { font-weight: 600; }
+.saved-queries__error { margin: 0; color: #f28b82; font-size: 0.85rem; flex-basis: 100%; }
+.saved-queries__empty { margin: 0; opacity: 0.7; font-size: 0.9rem; }
+.saved-queries__sr {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+/* ── Contract metadata summary cards (#1299) ───────────────────────────── */
+.contract-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin: 16px 0; }
+.contract-cards__card { padding: 16px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; background: rgba(255, 255, 255, 0.03); min-width: 0; }
+.contract-cards__title { margin: 0 0 12px; font-size: 1rem; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.contract-cards__count { font-size: 0.75rem; font-weight: 400; opacity: 0.7; }
+.contract-cards__list { margin: 0; display: grid; gap: 8px; }
+.contract-cards__list > div { display: flex; justify-content: space-between; gap: 12px; min-width: 0; }
+.contract-cards__list dt { opacity: 0.7; font-size: 0.85rem; flex-shrink: 0; }
+.contract-cards__list dd { margin: 0; text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.contract-cards__missing { opacity: 0.6; font-style: italic; margin: 0; }
+[data-theme='light'] .contract-cards__card { border-color: rgba(0, 0, 0, 0.12); background: rgba(0, 0, 0, 0.02); }

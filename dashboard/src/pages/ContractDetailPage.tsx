@@ -4,6 +4,7 @@ import type { BlockchainEvent } from '../types/event';
 import { EmptyState } from '../components/EmptyState';
 import { CopyButton } from '../components/CopyButton';
 import { EventCard } from '../components/EventCard';
+import { ContractMetadataSummaryCards } from '../components/ContractMetadataSummaryCards';
 import { formatTimestamp as formatTime } from '../utils/formatTime';
 import { useActiveTimeZone } from '../store/timezoneStore';
 
@@ -207,6 +208,7 @@ export function ContractDetailPage({ contractAddress }: { contractAddress: strin
             </div>
           </div>
         </header>
+        <ContractMetadataSummaryCards address={contractAddress} events={[]} />
         <EmptyState
           icon="📄"
           title="No events found for this contract"
@@ -225,6 +227,7 @@ export function ContractDetailPage({ contractAddress }: { contractAddress: strin
   return (
     <main className="contract-detail-page">
       <ContractHeader address={contractAddress} stats={stats} />
+      <ContractMetadataSummaryCards address={contractAddress} events={contractEvents} />
       <EventTypeList events={contractEvents} />
       <RecentActivity events={contractEvents} onEventClick={handleEventClick} />
     </main>

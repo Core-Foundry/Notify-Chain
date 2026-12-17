@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { EventFiltersBar } from '../components/EventFiltersBar';
+import { SavedQueriesPanel } from '../components/SavedQueriesPanel';
 import { NotificationSearchBar } from '../components/NotificationSearchBar';
 import { WalletConnectButton } from '../components/WalletConnectButton';
 import { EventExplorerTable } from '../components/EventExplorerTable';
@@ -413,6 +414,7 @@ export function EventExplorerPage() {
       <NotificationSummaryPanel apiUrl={NOTIFICATION_HEALTH_URL} />
 
       <EventFiltersBar />
+      <SavedQueriesPanel />
       <NotificationSearchBar />
 
       <section className="event-activity" aria-labelledby="event-activity-heading">
