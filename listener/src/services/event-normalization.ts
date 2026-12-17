@@ -18,6 +18,10 @@ import {
   validateEventPayload,
 } from '../utils/event-utils';
 import { parseEventSchemaVersion } from '../utils/event-schema-version';
+import type {
+  NormalizationRuleMetadata,
+  NormalizationRuleRegistry,
+} from './event-normalization-rules';
 
 /** RPC event types this listener already accepts and passes through unchanged. */
 export const SUPPORTED_RPC_EVENT_TYPES = ['contract', 'system', 'diagnostic'] as const;
@@ -26,6 +30,8 @@ export type SupportedRpcEventType = (typeof SUPPORTED_RPC_EVENT_TYPES)[number];
 
 export interface NormalizationContext {
   contractAddress: string;
+  /** Optional rules that remap decoded fields (issue #1310). */
+  rules?: NormalizationRuleRegistry;
 }
 
 export interface NormalizedEvent {
@@ -42,6 +48,11 @@ export interface NormalizedEvent {
   baseEventName: string | null;
   /** Contract event schema version (1 for unsuffixed names). */
   eventSchemaVersion: number;
+  /**
+   * Present only when a normalization rule matched: which rules ran, any
+   * unrecognized fields they returned, and the decoded values before mapping.
+   */
+  normalization?: NormalizationRuleMetadata;
 }
 
 export type NormalizationResult =
@@ -113,13 +124,34 @@ export function normalizeSorobanEvent(
   const version = parseEventVersion(raw.value);
   const payloadVersion = version.found && version.version !== undefined ? version.version : null;
   const txHash = typeof raw.txHash === 'string' && raw.txHash.length > 0 ? raw.txHash : null;
+  const contractAddress = context.contractAddress.trim();
+
+  let normalization: NormalizationRuleMetadata | undefined;
+  if (context.rules && context.rules.size > 0) {
+    const applied = context.rules.apply({
+      eventId: raw.id,
+      contractAddress,
+      eventType: raw.type,
+      ledger: raw.ledger,
+      txHash,
+      eventName,
+      topic,
+      value,
+    });
+    if (!applied.ok) {
+      return { ok: false, errors: [malformed(null, applied.detail)] };
+    }
+    ({ eventName, topic, value } = applied.fields);
+    normalization = applied.metadata ?? undefined;
+  }
+
   const schema = parseEventSchemaVersion(eventName);
 
   return {
     ok: true,
     event: {
       eventId: raw.id,
-      contractAddress: context.contractAddress.trim(),
+      contractAddress,
       eventName,
       eventType: raw.type,
       ledger: raw.ledger,
@@ -129,6 +161,7 @@ export function normalizeSorobanEvent(
       payloadVersion,
       baseEventName: schema.baseEventName,
       eventSchemaVersion: schema.schemaVersion,
+      ...(normalization ? { normalization } : {}),
     },
   };
 }
