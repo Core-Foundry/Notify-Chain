@@ -6,6 +6,7 @@ import { copyTextToClipboard } from '../utils/clipboard';
 import { getEventTypePresentation } from '../utils/eventTypeMapping';
 import { formatRawPayload, copyPayloadToClipboard } from '../utils/payloadViewer';
 import { buildEventShareUrl } from '../utils/eventUrlState';
+import { BookmarkButton } from './BookmarkButton';
 
 type FetchState<T> =
   | { status: 'idle' }
@@ -305,6 +306,7 @@ export function NotificationDetailsDrawer({
             >
               Copy link
             </button>
+            <BookmarkButton event={notification} className="drawer__action" />
           </div>
           <div className="drawer__row">
             <span className="drawer__label">Tx Hash</span>
