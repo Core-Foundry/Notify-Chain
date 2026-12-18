@@ -745,6 +745,117 @@ pub struct OperationCorrelated {
     pub operation: String,
 }
 
+// ============================================================================
+// Subscription renewal grace periods  (Issue #1340)
+// ============================================================================
+
+/// Emitted when an eligible AutoShare subscription enters its grace period
+/// because a renewal payment has not yet been received.
+#[contractevent]
+#[derive(Clone)]
+pub struct SubscriptionGracePeriodStarted {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    /// Ledger timestamp (seconds) at which the grace period elapses.
+    pub grace_period_end: u64,
+}
+
+/// Emitted when a subscription's grace period elapses and the subscription
+/// transitions to the expired state.
+#[contractevent]
+#[derive(Clone)]
+pub struct SubscriptionGracePeriodEnded {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    /// Ledger timestamp (seconds) at which the subscription expired.
+    pub expired_at: u64,
+}
+
+/// Emitted when a subscription is expired after its grace period elapses.
+#[contractevent]
+#[derive(Clone)]
+pub struct SubscriptionExpired {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    /// Ledger timestamp (seconds) at which the subscription expired.
+    pub expired_at: u64,
+}
+
+/// Emitted when a subscription is renewed, returning it to the active state.
+#[contractevent]
+#[derive(Clone)]
+pub struct SubscriptionRenewed {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    /// Ledger timestamp (seconds) at which the subscription was renewed.
+    pub renewed_at: u64,
+}
+
+/// Emits [`SubscriptionGracePeriodStarted`] for a subscription entering grace.
+pub fn emit_subscription_grace_period_started(
+    env: &Env,
+    group_id: &BytesN<32>,
+    grace_period_end: u64,
+) {
+    SubscriptionGracePeriodStarted {
+        group_id: group_id.clone(),
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::High,
+        grace_period_end,
+    }
+    .publish(env);
+}
+
+/// Emits [`SubscriptionGracePeriodEnded`] for a subscription whose grace
+/// period has elapsed.
+pub fn emit_subscription_grace_period_ended(env: &Env, group_id: &BytesN<32>, expired_at: u64) {
+    SubscriptionGracePeriodEnded {
+        group_id: group_id.clone(),
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::High,
+        expired_at,
+    }
+    .publish(env);
+}
+
+/// Emits [`SubscriptionExpired`] for a subscription that has expired.
+pub fn emit_subscription_expired(env: &Env, group_id: &BytesN<32>, expired_at: u64) {
+    SubscriptionExpired {
+        group_id: group_id.clone(),
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::High,
+        expired_at,
+    }
+    .publish(env);
+}
+
+/// Emits [`SubscriptionRenewed`] for a subscription that has been renewed.
+pub fn emit_subscription_renewed(env: &Env, group_id: &BytesN<32>, renewed_at: u64) {
+    SubscriptionRenewed {
+        group_id: group_id.clone(),
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::Medium,
+        renewed_at,
+    }
+    .publish(env);
+}
+
 /// Derives the stable correlation identifier for an entity's event chain.
 pub fn correlation_id_for(entity_id: &BytesN<32>) -> BytesN<32> {
     entity_id.clone()

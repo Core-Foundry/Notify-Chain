@@ -64,6 +64,43 @@ pub fn emit_task_cancelled(env: &Env, task_id: u64, poster: &Address) {
     );
 }
 
+/// Emit CancellationAcknowledged event
+pub fn emit_cancellation_acknowledged(env: &Env, task_id: u64, contributor: &Address) {
+    env.events().publish(
+        (symbol_short!("task"), symbol_short!("ack")),
+        (task_id, contributor.clone()),
+    );
+}
+
+/// Emit EligibilityConfigured event
+pub fn emit_eligibility_configured(env: &Env, task_id: u64, eligibility: &String) {
+    env.events().publish(
+        (symbol_short!("task"), symbol_short!("eligcfg")),
+        (task_id, eligibility.clone()),
+    );
+}
+
+/// Emit ParticipationRejected event
+pub fn emit_participation_rejected(
+    env: &Env,
+    task_id: u64,
+    contributor: &Address,
+    error_code: u32,
+) {
+    env.events().publish(
+        (symbol_short!("task"), symbol_short!("reject")),
+        (task_id, contributor.clone(), error_code),
+    );
+}
+
+/// Emit TaskReferenceAssigned event
+pub fn emit_task_reference_assigned(env: &Env, task_id: u64, reference: &String) {
+    env.events().publish(
+        (symbol_short!("task"), symbol_short!("ref")),
+        (task_id, reference.clone()),
+    );
+}
+
 /// Emit DisputeRaised event
 pub fn emit_dispute_raised(
     env: &Env,
