@@ -276,6 +276,43 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
 
+  /api/events/aggregations:
+    get:
+      tags: [Events]
+      summary: Aggregate available events by contract method or category
+      description: |
+        Groups the events currently available in the listener's event registry
+        by their associated contract method (default) or notification category,
+        over the configured aggregation window. Every in-window event is counted
+        exactly once, either in a group or in the unmapped bucket; unsupported
+        metadata (missing event name, uncatalogued events, or a catalog entry
+        lacking the requested dimension) is reported with a per-reason
+        breakdown rather than dropped.
+      operationId: getEventAggregations
+      parameters:
+        - name: groupBy
+          in: query
+          schema: { type: string, enum: [method, category], default: method }
+        - name: windowMs
+          in: query
+          schema: { type: integer, minimum: 1000, maximum: 2592000000 }
+      responses:
+        '200':
+          description: Aggregation snapshot whose group counts reconcile with the underlying event records.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/EventAggregationSnapshot'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '405':
+          description: Method not allowed; only GET is supported.
+
   /api/events/stream:
     get:
       tags: [Events]
@@ -2322,6 +2359,53 @@ components:
         errorBreakdown:
           type: object
           additionalProperties: true
+
+    # ── Event aggregation (#1318) ───────────────────────────────────────────
+    EventAggregationSnapshot:
+      type: object
+      required: [dimension, windowMs, totalEventsConsidered, groupedEvents, unmappedEvents]
+      properties:
+        dimension:
+          type: string
+          enum: [method, category]
+        windowMs:
+          type: integer
+        windowStart:
+          type: integer
+        windowEnd:
+          type: integer
+        totalEventsConsidered:
+          type: integer
+        eventsOutsideWindow:
+          type: integer
+        groupedEvents:
+          type: integer
+        unmappedEvents:
+          type: integer
+        countsReconciled:
+          type: boolean
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              key: { type: string }
+              count: { type: integer }
+              category: { type: string, nullable: true }
+              contractMethod: { type: string, nullable: true }
+        unmapped:
+          type: object
+          properties:
+            reasons:
+              type: object
+              additionalProperties: { type: integer }
+            unsupportedEventNames:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  count: { type: integer }
 
     RateLimitMetrics:
       type: object

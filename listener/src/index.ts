@@ -45,6 +45,7 @@ import {
 } from './services/api-idempotency-service';
 import { DestinationService } from './services/destination-service';
 import { SecurityAuditService } from './services/security-audit';
+import { EventAggregationService } from './services/event-aggregation-service';
 
 dotenv.config();
 
@@ -78,6 +79,12 @@ async function main() {
   if (config.analytics?.enabled) {
     initNotificationAnalyticsAggregator(config.analytics);
   }
+
+  // Event aggregation by contract method / category (#1318). Always on: it
+  // is a read over the in-process event registry with a configurable window.
+  const eventAggregationService = new EventAggregationService({
+    windowMs: config.eventAggregation?.windowMs,
+  });
 
   try {
     logger.info('Initializing database');
@@ -258,6 +265,7 @@ async function main() {
     archiveStore,
     archiveService,
     metricsStore,
+    eventAggregationService,
     healthMonitor,
     deliveryReceiptRepository,
     ledgerRangeBackfill,
