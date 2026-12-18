@@ -105,12 +105,12 @@ export class EventRegistry {
     return displayEvent;
   }
 
-  getEvents(limit?: number): DisplayEvent[] {
+  getEvents(limit?: number, offset: number = 0): DisplayEvent[] {
     const events = Array.from(this.events.values());
-    if (limit === undefined || limit >= events.length) {
-      return events;
-    }
-    return events.slice(events.length - limit);
+    const endIndex = Math.max(0, events.length - Math.max(0, offset));
+    const startIndex =
+      limit === undefined ? 0 : Math.max(0, endIndex - Math.max(0, limit));
+    return events.slice(startIndex, endIndex);
   }
 
   /**
