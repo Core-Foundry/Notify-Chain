@@ -3,6 +3,7 @@ import * as StellarSDK from '@stellar/stellar-sdk';
 export { getAppVersion } from '../utils/app-version';
 import { APP_VERSION } from '../utils/app-version';
 import { eventRegistry } from '../store/event-registry';
+import type { DisplayEvent } from '../types/display-event';
 import { preferenceStore } from '../store/preference-store';
 import { PreferencesUpdateInput } from '../types/preferences';
 import { NotificationAPI } from '../services/notification-api';
@@ -118,6 +119,12 @@ import { ProviderHealthResult } from '../types/provider-capabilities';
 import { EVENT_STREAM_PATH, handleEventStream } from './event-stream';
 import { resolveLocalDateTime } from '../services/local-schedule';
 import { redactSensitiveFields } from '../utils/redact';
+import {
+  CURRENT_EVENT_METADATA_VERSION,
+  mapEventMetadata,
+  SUPPORTED_EVENT_METADATA_VERSIONS,
+  UnsupportedEventMetadataVersionError,
+} from '../utils/event-metadata-mapping';
 
 export interface EventsServerOptions {
   port: number;
@@ -125,6 +132,10 @@ export interface EventsServerOptions {
   isProduction?: boolean;
   stellarRpcUrl: string;
   stellarNetwork?: string;
+  /** Additional network identifiers accepted by event query routes. */
+  networkIdentifiers?: string[];
+  /** Maximum number of event IDs accepted by GET /api/events/batch (1-1000). */
+  maxEventBatchSize?: number;
   stellarNetworkPassphrase?: string;
   contractAddresses?: ContractConfig[];
   discordWebhookUrl?: string;
@@ -236,6 +247,53 @@ interface HealthResponse {
 
 const HEALTH_TIMEOUT_MS = 5000;
 const NETWORK_TIP_CACHE_TTL_MS = 2000;
+const DEFAULT_EVENT_BATCH_SIZE = 100;
+const MAX_EVENT_BATCH_SIZE = 1000;
+
+function mapEventsForResponse(
+  events: DisplayEvent[],
+  res: http.ServerResponse,
+  requestId: string,
+  correlationId: string,
+): DisplayEvent[] | null {
+  try {
+    return events.map((event) => {
+      if (
+        event.metadataVersion === undefined &&
+        event.rawTxMetadata === undefined &&
+        event.txMetadata === undefined
+      ) {
+        return event;
+      }
+
+      const mapped = mapEventMetadata(
+        event.metadataVersion ?? 1,
+        event.rawTxMetadata !== undefined ? event.rawTxMetadata : event.txMetadata,
+      );
+      return { ...event, ...mapped };
+    });
+  } catch (error) {
+    if (error instanceof UnsupportedEventMetadataVersionError) {
+      sendErr(
+        res,
+        422,
+        error.message,
+        'UNSUPPORTED_METADATA_VERSION',
+        {
+          version: error.version,
+          supportedVersions: SUPPORTED_EVENT_METADATA_VERSIONS,
+          currentVersion: CURRENT_EVENT_METADATA_VERSION,
+        },
+        correlationId,
+      );
+      return null;
+    }
+
+    logger.error('Failed to map event metadata for response', { error, requestId, correlationId });
+    sendErr(res, 500, 'Event metadata could not be mapped', ErrorCode.INTERNAL_ERROR, undefined, correlationId);
+    return null;
+  }
+}
 
 type IndexingStatus = 'synced' | 'syncing' | 'degraded';
 
@@ -516,6 +574,44 @@ function isRateLimitExempt(pathname: string): boolean {
 }
 
 export function createEventsServer(options: EventsServerOptions): http.Server {
+  const configuredNetworks = [
+    ...(options.stellarNetwork ? [options.stellarNetwork] : []),
+    ...(options.networkIdentifiers ?? []),
+  ].map((network) => network.trim().toLowerCase());
+  if (configuredNetworks.some((network) => network.length === 0)) {
+    throw new RangeError('networkIdentifiers must contain non-empty identifiers');
+  }
+  const configuredNetworkIdentifiers = new Set(configuredNetworks);
+  const maxEventBatchSize = options.maxEventBatchSize ?? DEFAULT_EVENT_BATCH_SIZE;
+  if (
+    !Number.isInteger(maxEventBatchSize) ||
+    maxEventBatchSize < 1 ||
+    maxEventBatchSize > MAX_EVENT_BATCH_SIZE
+  ) {
+    throw new RangeError(`maxEventBatchSize must be an integer between 1 and ${MAX_EVENT_BATCH_SIZE}`);
+  }
+  const resolveNetworkQuery = (
+    url: URL,
+  ): { network?: string; error?: string } => {
+    const network = url.searchParams.get('network');
+    if (network === null) return {};
+    const normalizedNetwork = network.trim().toLowerCase();
+    if (!normalizedNetwork || !configuredNetworkIdentifiers.has(normalizedNetwork)) {
+      return { error: `Unknown network identifier: ${network}` };
+    }
+    return { network: normalizedNetwork };
+  };
+  const rejectUnknownNetwork = (
+    networkQuery: { network?: string; error?: string },
+    res: http.ServerResponse,
+    correlationId: string,
+  ): boolean => {
+    if (!networkQuery.error) return false;
+    sendErr(res, 400, networkQuery.error, ErrorCode.BAD_REQUEST, {
+      supportedNetworks: [...configuredNetworkIdentifiers],
+    }, correlationId);
+    return true;
+  };
   const corsOrigin = options.corsOrigin ?? 'http://localhost:5173';
   validateCsrfSecret(options.csrfSecret ?? process.env.CSRF_SECRET);
   const historyService = new NotificationHistoryService();
@@ -817,6 +913,8 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
     if (req.method === 'GET' && url.pathname === '/api/events/history') {
       const fromParam = url.searchParams.get('fromLedger');
       const toParam = url.searchParams.get('toLedger');
+      const networkQuery = resolveNetworkQuery(url);
+      if (rejectUnknownNetwork(networkQuery, res, correlationId)) return;
 
       let range: { startLedger: number; endLedger: number };
       try {
@@ -830,13 +928,23 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         return;
       }
 
-      const events = eventRegistry.getEventsByLedgerRange(range.startLedger, range.endLedger);
+      const events =
+        networkQuery.network === undefined
+          ? eventRegistry.getEventsByLedgerRange(range.startLedger, range.endLedger)
+          : eventRegistry.getEventsByLedgerRange(
+              range.startLedger,
+              range.endLedger,
+              networkQuery.network,
+            );
+      const responseEvents = mapEventsForResponse(events, res, requestId, correlationId);
+      if (!responseEvents) return;
 
       logger.info('Handling GET /api/events/history', {
         requestId,
         correlationId,
         startLedger: range.startLedger,
         endLedger: range.endLedger,
+        network: networkQuery.network ?? null,
         returned: events.length,
       });
 
@@ -844,7 +952,8 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         count: events.length,
         startLedger: range.startLedger,
         endLedger: range.endLedger,
-        events,
+        network: networkQuery.network ?? null,
+        events: responseEvents,
       });
 
       logger.info('GET /api/events/history complete', {
@@ -852,6 +961,7 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         correlationId,
         startLedger: range.startLedger,
         endLedger: range.endLedger,
+        network: networkQuery.network ?? null,
         returned: events.length,
         durationMs: Date.now() - startTime,
       });
@@ -864,23 +974,87 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
       return;
     }
 
+    // GET /api/events/batch?ids=<event-id>[,<event-id>...]
+    if (req.method === 'GET' && url.pathname === '/api/events/batch') {
+      const requestedIds = url.searchParams
+        .getAll('ids')
+        .flatMap((value) => value.split(','))
+        .map((eventId) => eventId.trim());
+      if (requestedIds.length === 0 || requestedIds.some((eventId) => eventId.length === 0)) {
+        sendErr(res, 400, 'At least one non-empty event ID is required', ErrorCode.BAD_REQUEST, {
+          parameter: 'ids',
+        }, correlationId);
+        return;
+      }
+      if (requestedIds.length > maxEventBatchSize) {
+        sendErr(
+          res,
+          400,
+          `Batch size exceeds the configured maximum of ${maxEventBatchSize}`,
+          ErrorCode.BAD_REQUEST,
+          { maxBatchSize: maxEventBatchSize, requestedCount: requestedIds.length },
+          correlationId,
+        );
+        return;
+      }
+
+      const networkQuery = resolveNetworkQuery(url);
+      if (rejectUnknownNetwork(networkQuery, res, correlationId)) return;
+
+      const events =
+        networkQuery.network === undefined
+          ? eventRegistry.getEventsByIds(requestedIds)
+          : eventRegistry.getEventsByIds(requestedIds, networkQuery.network);
+      const responseEvents = mapEventsForResponse(events, res, requestId, correlationId);
+      if (!responseEvents) return;
+
+      const uniqueIds = [...new Set(requestedIds)];
+      const matchedIds = new Set(responseEvents.map((event) => event.eventId));
+      const missingIds = uniqueIds.filter((eventId) => !matchedIds.has(eventId));
+      sendOk(res, 200, {
+        count: responseEvents.length,
+        requestedCount: uniqueIds.length,
+        network: networkQuery.network ?? null,
+        missingIds,
+        events: responseEvents,
+      });
+      return;
+    }
+
     // GET /api/events
-    if (req.method === 'GET' && url.pathname.startsWith('/api/events')) {
+    if (req.method === 'GET' && url.pathname === '/api/events') {
+      const networkQuery = resolveNetworkQuery(url);
+      if (rejectUnknownNetwork(networkQuery, res, correlationId)) return;
       const limitParam = url.searchParams.get('limit');
       const parsedLimit = limitParam ? parseInt(limitParam, 10) : undefined;
       const paginationParams = normalizePaginationParams(
         parsedLimit !== undefined && !Number.isNaN(parsedLimit) ? parsedLimit : undefined
       );
-      const events = eventRegistry.getEvents(paginationParams.limit);
+      const events =
+        networkQuery.network === undefined
+          ? eventRegistry.getEvents(paginationParams.limit)
+          : eventRegistry.getEvents(paginationParams.limit, networkQuery.network);
+      const responseEvents = mapEventsForResponse(events, res, requestId, correlationId);
+      if (!responseEvents) return;
+      const count =
+        networkQuery.network === undefined
+          ? eventRegistry.count()
+          : eventRegistry.count(networkQuery.network);
 
-      logger.info('Handling GET /api/events', { requestId, correlationId, limit: paginationParams.limit });
+      logger.info('Handling GET /api/events', {
+        requestId,
+        correlationId,
+        limit: paginationParams.limit,
+        network: networkQuery.network ?? null,
+      });
 
-      sendOk(res, 200, { count: eventRegistry.count(), events });
+      sendOk(res, 200, { count, network: networkQuery.network ?? null, events: responseEvents });
 
       logger.info('GET /api/events complete', {
         requestId,
         correlationId,
-        returned: events.length,
+        returned: responseEvents.length,
+        network: networkQuery.network ?? null,
         durationMs: Date.now() - startTime,
       });
       return;
