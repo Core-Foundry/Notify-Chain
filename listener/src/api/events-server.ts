@@ -868,14 +868,37 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
     if (req.method === 'GET' && url.pathname.startsWith('/api/events')) {
       const limitParam = url.searchParams.get('limit');
       const parsedLimit = limitParam ? parseInt(limitParam, 10) : undefined;
+      const offsetParam = url.searchParams.get('offset');
+      const parsedOffset = offsetParam ? parseInt(offsetParam, 10) : undefined;
       const paginationParams = normalizePaginationParams(
-        parsedLimit !== undefined && !Number.isNaN(parsedLimit) ? parsedLimit : undefined
+        parsedLimit !== undefined && !Number.isNaN(parsedLimit) ? parsedLimit : undefined,
+        parsedOffset !== undefined && !Number.isNaN(parsedOffset) ? parsedOffset : undefined,
       );
-      const events = eventRegistry.getEvents(paginationParams.limit);
+      const events = eventRegistry.getEvents(paginationParams.limit, paginationParams.offset);
+      const totalCount = eventRegistry.count();
+      const pagination = buildPaginationMetadata(
+        totalCount,
+        paginationParams.limit,
+        paginationParams.offset,
+      );
 
-      logger.info('Handling GET /api/events', { requestId, correlationId, limit: paginationParams.limit });
+      logger.info('Handling GET /api/events', {
+        requestId,
+        correlationId,
+        limit: paginationParams.limit,
+        offset: paginationParams.offset,
+      });
 
-      sendOk(res, 200, { count: eventRegistry.count(), events });
+      sendOk(res, 200, {
+        count: totalCount,
+        events,
+        pagination: {
+          ...pagination,
+          page: Math.floor(paginationParams.offset / paginationParams.limit) + 1,
+          totalCount,
+          hasNext: paginationParams.offset + events.length < totalCount,
+        },
+      });
 
       logger.info('GET /api/events complete', {
         requestId,
