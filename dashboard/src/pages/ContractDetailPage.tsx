@@ -5,6 +5,8 @@ import { EmptyState } from '../components/EmptyState';
 import { CopyButton } from '../components/CopyButton';
 import { EventCard } from '../components/EventCard';
 import { formatTimestamp as formatTime } from '../utils/formatTime';
+import { buildEventDetailHash } from '../utils/eventUrlState';
+import { useActiveTimeZone } from '../store/timezoneStore';
 
 interface ContractStats {
   totalEvents: number;
@@ -28,6 +30,7 @@ function StatCard({ label, value }: { label: string; value: string }) {
 }
 
 function ContractHeader({ address, stats }: { address: string; stats: ContractStats }) {
+  const timeZone = useActiveTimeZone();
   return (
     <header className="contract-detail__header">
       <div>
@@ -43,11 +46,11 @@ function ContractHeader({ address, stats }: { address: string; stats: ContractSt
         <StatCard label="Event Types" value={stats.uniqueEventTypes.toString()} />
         <StatCard
           label="First Event"
-          value={stats.firstEventAt ? formatTime(stats.firstEventAt) : 'N/A'}
+          value={stats.firstEventAt ? formatTime(stats.firstEventAt, timeZone) : 'N/A'}
         />
         <StatCard
           label="Last Event"
-          value={stats.lastEventAt ? formatTime(stats.lastEventAt) : 'N/A'}
+          value={stats.lastEventAt ? formatTime(stats.lastEventAt, timeZone) : 'N/A'}
         />
       </div>
     </header>
@@ -86,11 +89,15 @@ function EventTypeList({ events }: { events: BlockchainEvent[] }) {
   );
 }
 
-function RecentActivity({ events, onEventClick }: { events: BlockchainEvent[]; onEventClick: (event: BlockchainEvent) => void }) {
+function RecentActivity({
+  events,
+  onEventClick,
+}: {
+  events: BlockchainEvent[];
+  onEventClick: (event: BlockchainEvent) => void;
+}) {
   const recentEvents = useMemo(() => {
-    return events
-      .sort((a, b) => b.receivedAt - a.receivedAt)
-      .slice(0, 10);
+    return events.sort((a, b) => b.receivedAt - a.receivedAt).slice(0, 10);
   }, [events]);
 
   if (recentEvents.length === 0) {
@@ -125,7 +132,11 @@ function RecentActivity({ events, onEventClick }: { events: BlockchainEvent[]; o
 
 function ContractDetailSkeleton() {
   return (
-    <div className="contract-detail__skeleton" aria-busy="true" aria-label="Loading contract details">
+    <div
+      className="contract-detail__skeleton"
+      aria-busy="true"
+      aria-label="Loading contract details"
+    >
       <div className="contract-detail__skeleton-header">
         <div className="contract-detail__skeleton-title" />
         <div className="contract-detail__skeleton-address" />
@@ -142,7 +153,6 @@ function ContractDetailSkeleton() {
 export function ContractDetailPage({ contractAddress }: { contractAddress: string }) {
   const events = useEventStore((state) => state.events);
   const [loading, setLoading] = useState(true);
-  const [selectedEvent, setSelectedEvent] = useState<BlockchainEvent | null>(null);
 
   const contractEvents = useMemo(() => {
     return events.filter((event) => event.contractAddress === contractAddress);
@@ -179,13 +189,8 @@ export function ContractDetailPage({ contractAddress }: { contractAddress: strin
   }, []);
 
   const handleEventClick = useCallback((event: BlockchainEvent) => {
-    setSelectedEvent(event);
-    // Navigate to event explorer with the event selected
-    window.location.hash = 'explorer';
-    // Store the selected event ID in URL params for the explorer to pick up
-    const url = new URL(window.location.href);
-    url.searchParams.set('eventId', event.eventId);
-    window.history.replaceState({}, '', `${url.pathname}${url.search}#explorer`);
+    // Deep-link straight into the dedicated event detail view (#1279).
+    window.location.hash = buildEventDetailHash(event.eventId);
   }, []);
 
   if (loading) {
