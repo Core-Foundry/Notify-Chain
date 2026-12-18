@@ -1,6 +1,6 @@
 use crate::events;
 use crate::storage;
-use crate::types::{Error, Submission, SubmissionStatus, TaskStatus};
+use crate::types::{Error, Submission, SubmissionStatus, TaskEligibility, TaskStatus};
 use soroban_sdk::{panic_with_error, token, Address, Env, String};
 
 /// Submit work for a task
@@ -38,6 +38,10 @@ pub fn submit_work(
         panic_with_error!(env, Error::MaxSubmissionsReached);
     }
 
+    // Enforce participation eligibility rules before any state mutation
+    let eligibility = storage::get_task_eligibility(env, task_id);
+    validate_eligibility(env, task_id, &eligibility, &contributor);
+
     // Create submission
     let submission_id = storage::increment_submission_counter(env);
     let submission = Submission {
@@ -65,6 +69,41 @@ pub fn submit_work(
     events::emit_work_submitted(env, task_id, submission_id, &contributor, &work_url);
 
     submission_id
+}
+
+/// Validate a contributor against a task's configured eligibility criteria.
+/// Panics with a meaningful contract error and emits a rejection event on failure.
+pub fn validate_eligibility(
+    env: &Env,
+    task_id: u64,
+    eligibility: &TaskEligibility,
+    contributor: &Address,
+) {
+    // Minimum reputation requirement
+    if let Some(min_reputation) = eligibility.min_reputation {
+        let reputation = storage::get_reputation(env, contributor);
+        if reputation < min_reputation {
+            events::emit_participation_rejected(env, task_id, contributor, Error::EligibilityNotMet);
+            panic_with_error!(env, Error::EligibilityNotMet);
+        }
+    }
+
+    // Allowlist membership requirement
+    if eligibility.require_allowlist {
+        if !storage::is_allowlisted(env, task_id, contributor) {
+            events::emit_participation_rejected(env, task_id, contributor, Error::NotEligible);
+            panic_with_error!(env, Error::NotEligible);
+        }
+    }
+
+    // Maximum concurrent active submissions requirement
+    if let Some(max_active) = eligibility.max_concurrent_submissions {
+        let active = storage::get_active_submission_count(env, contributor);
+        if active >= max_active {
+            events::emit_participation_rejected(env, task_id, contributor, Error::EligibilityNotMet);
+            panic_with_error!(env, Error::EligibilityNotMet);
+        }
+    }
 }
 
 /// Approve a submission and release payment

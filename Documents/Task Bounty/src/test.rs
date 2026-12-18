@@ -947,3 +947,459 @@ fn test_custom_resolution_period_applied_to_new_disputes() {
     let dispute = client.get_dispute(&1u64);
     assert_eq!(dispute.resolution_deadline, now + 3_600);
 }
+
+// ============================================================================
+// Task cancellation acknowledgement tests (#1333)
+// ============================================================================
+
+#[test]
+fn test_acknowledge_cancellation_by_eligible_contributor() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://work"),
+        &String::from_str(&env, "Work"),
+    );
+
+    client.cancel_task(&task_id, &poster);
+
+    client.acknowledge_cancellation(&task_id, &contributor);
+
+    assert!(client.has_acknowledged_cancellation(&task_id, &contributor));
+}
+
+#[test]
+fn test_cancellation_acknowledgements_are_stored_per_task() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://work"),
+        &String::from_str(&env, "Work"),
+    );
+
+    client.cancel_task(&task_id, &poster);
+    client.acknowledge_cancellation(&task_id, &contributor);
+
+    let acks = client.get_cancellation_acknowledgements(&task_id);
+    assert_eq!(acks.len(), 1);
+    assert_eq!(acks.get(0).unwrap(), contributor);
+}
+
+#[test]
+fn test_duplicate_cancellation_acknowledgement_is_consistent() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://work"),
+        &String::from_str(&env, "Work"),
+    );
+
+    client.cancel_task(&task_id, &poster);
+    client.acknowledge_cancellation(&task_id, &contributor);
+    client.acknowledge_cancellation(&task_id, &contributor);
+
+    let acks = client.get_cancellation_acknowledgements(&task_id);
+    assert_eq!(acks.len(), 1);
+    assert!(client.has_acknowledged_cancellation(&task_id, &contributor));
+}
+
+#[test]
+#[should_panic(expected = "TaskNotCancelled")]
+fn test_acknowledge_cancellation_requires_cancelled_task() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://work"),
+        &String::from_str(&env, "Work"),
+    );
+
+    client.acknowledge_cancellation(&task_id, &contributor);
+}
+
+#[test]
+#[should_panic(expected = "NotEligibleContributor")]
+fn test_acknowledge_cancellation_rejects_ineligible_contributor() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let outsider = Address::generate(&env);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    client.cancel_task(&task_id, &poster);
+    client.acknowledge_cancellation(&task_id, &outsider);
+}
+
+#[test]
+fn test_cancellation_acknowledgement_event_emitted() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://work"),
+        &String::from_str(&env, "Work"),
+    );
+
+    client.cancel_task(&task_id, &poster);
+    client.acknowledge_cancellation(&task_id, &contributor);
+
+    let events = env.events().all();
+    let mut found = false;
+    for i in 0..events.len() {
+        let (_, topics, _) = events.get(i).unwrap();
+        if topics.len() >= 2 {
+            let topic0: soroban_sdk::Symbol = topics.get(0).unwrap().try_into().unwrap();
+            if topic0 == soroban_sdk::Symbol::new(&env, "cancellation_ack") {
+                found = true;
+            }
+        }
+    }
+    assert!(found, "cancellation acknowledgement event not emitted");
+}
+
+// ============================================================================
+// Task participation eligibility tests (#1334)
+// ============================================================================
+
+#[test]
+fn test_poster_can_configure_eligibility() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    let requirements = EligibilityRequirements {
+        min_reputation: 10,
+        required_skills: String::from_str(&env, "rust"),
+        allowlist_only: false,
+    };
+
+    client.set_eligibility_requirements(&task_id, &poster, &requirements);
+
+    let stored = client.get_eligibility_requirements(&task_id);
+    assert_eq!(stored.min_reputation, 10);
+    assert_eq!(stored.required_skills, String::from_str(&env, "rust"));
+    assert!(!stored.allowlist_only);
+}
+
+#[test]
+fn test_submission_meeting_eligibility_succeeds() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    let requirements = EligibilityRequirements {
+        min_reputation: 0,
+        required_skills: String::from_str(&env, "rust"),
+        allowlist_only: false,
+    };
+    client.set_eligibility_requirements(&task_id, &poster, &requirements);
+
+    let submission_id = client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://work"),
+        &String::from_str(&env, "Work"),
+    );
+
+    assert_eq!(submission_id, 1);
+}
+
+#[test]
+#[should_panic(expected = "InsufficientReputation")]
+fn test_submission_rejected_for_low_reputation() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    let requirements = EligibilityRequirements {
+        min_reputation: 100,
+        required_skills: String::from_str(&env, ""),
+        allowlist_only: false,
+    };
+    client.set_eligibility_requirements(&task_id, &poster, &requirements);
+
+    client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://work"),
+        &String::from_str(&env, "Work"),
+    );
+}
+
+#[test]
+#[should_panic(expected = "MissingRequiredSkill")]
+fn test_submission_rejected_for_missing_skill() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    let requirements = EligibilityRequirements {
+        min_reputation: 0,
+        required_skills: String::from_str(&env, "solidity"),
+        allowlist_only: false,
+    };
+    client.set_eligibility_requirements(&task_id, &poster, &requirements);
+
+    client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://work"),
+        &String::from_str(&env, "Work"),
+    );
+}
+
+#[test]
+#[should_panic(expected = "NotAllowlisted")]
+fn test_submission_rejected_when_not_allowlisted() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    let requirements = EligibilityRequirements {
+        min_reputation: 0,
+        required_skills: String::from_str(&env, ""),
+        allowlist_only: true,
+    };
+    client.set_eligibility_requirements(&task_id, &poster, &requirements);
+
+    client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://work"),
+        &String::from_str(&env, "Work"),
+    );
+}
+
+#[test]
+fn test_eligibility_rules_evaluated_independently() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &3,
+    );
+
+    let requirements = EligibilityRequirements {
+        min_reputation: 5,
+        required_skills: String::from_str(&env, "rust"),
+        allowlist_only: false,
+    };
+    client.set_eligibility_requirements(&task_id, &poster, &requirements);
+
+    assert!(client.is_eligible(&task_id, &contributor));
+}
+
+// ============================================================================
+// Task reference number tests (#1348)
+// ============================================================================
+
+#[test]
+fn test_each_task_has_unique_reference() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task1 = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task 1"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &1,
+    );
+    let task2 = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task 2"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &1,
+    );
+
+    let ref1 = client.get_task_reference(&task1);
+    let ref2 = client.get_task_reference(&task2);
+    assert_ne!(ref1, ref2);
+}
+
+#[test]
+fn test_reference_can_be_queried_by_task_id_and_reference() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &1,
+    );
+
+    let reference = client.get_task_reference(&task_id);
+    let resolved = client.get_task_by_reference(&reference);
+    assert_eq!(resolved, task_id);
+}
+
+#[test]
+#[should_panic(expected = "DuplicateReference")]
+fn test_duplicate_reference_creation_rejected() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &1,
+    );
+
+    let reference = client.get_task_reference(&task_id);
+    client.register_task_reference(&reference, &task_id);
+}
+
+#[test]
+fn test_reference_generation_is_deterministic() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86_400),
+        &1,
+    );
+
+    let first = client.get_task_reference(&task_id);
+    let second = client.get_task_reference(&task_id);
+    assert_eq!(first, second);
+}

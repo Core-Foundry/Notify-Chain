@@ -1,7 +1,7 @@
 use crate::events;
 use crate::storage;
 use crate::types::{Error, Task, TaskStatus};
-use soroban_sdk::{panic_with_error, token, Address, Env, String};
+use soroban_sdk::{format, panic_with_error, token, Address, Env, String};
 
 const MIN_REWARD: i128 = 1_000_000; // 0.1 XLM (7 decimals)
 const MAX_DEADLINE: u64 = 31_536_000; // 365 days in seconds
@@ -42,6 +42,15 @@ pub fn create_task(
 
     // Create task
     let task_id = storage::increment_task_counter(env);
+
+    // Deterministically derive a human-readable reference from the task id
+    let reference = format!("TASK-{:06}", task_id);
+
+    // Enforce uniqueness of the reference
+    if storage::reference_exists(env, &reference) {
+        panic_with_error!(env, Error::DuplicateReference);
+    }
+
     let task = Task {
         id: task_id,
         poster: poster.clone(),
@@ -54,14 +63,33 @@ pub fn create_task(
         submission_count: 0,
         status: TaskStatus::Open,
         created_at: current_time,
+        reference: reference.clone(),
     };
 
     storage::set_task(env, &task);
+    storage::set_task_reference(env, &reference, task_id);
 
-    // Emit event
+    // Emit events
     events::emit_task_created(env, &task);
+    events::emit_task_reference_assigned(env, task_id, &reference);
 
     task_id
+}
+
+/// Look up a task id by its human-readable reference
+pub fn get_task_by_reference(env: &Env, reference: String) -> u64 {
+    if !storage::reference_exists(env, &reference) {
+        panic_with_error!(env, Error::TaskNotFound);
+    }
+    storage::get_task_id_by_reference(env, &reference)
+}
+
+/// Get the human-readable reference for a task
+pub fn get_task_reference(env: &Env, task_id: u64) -> String {
+    if !storage::task_exists(env, task_id) {
+        panic_with_error!(env, Error::TaskNotFound);
+    }
+    storage::get_task(env, task_id).reference
 }
 
 /// Cancel a task and refund the poster
@@ -104,4 +132,69 @@ pub fn cancel_task(env: &Env, task_id: u64, poster: Address) {
 
     // Emit event
     events::emit_task_cancelled(env, task_id, &poster);
+}
+
+/// Acknowledge cancellation of a task by an eligible contributor.
+///
+/// Eligibility: the contributor must have at least one submission for the task.
+/// Duplicate acknowledgements are handled idempotently: if the contributor has
+/// already acknowledged the cancellation, the call returns without re-emitting
+/// an event or panicking.
+pub fn acknowledge_cancellation(env: &Env, task_id: u64, contributor: Address) {
+    if !storage::task_exists(env, task_id) {
+        panic_with_error!(env, Error::TaskNotFound);
+    }
+
+    let task = storage::get_task(env, task_id);
+
+    if task.status != TaskStatus::Cancelled {
+        panic_with_error!(env, Error::TaskNotCancelled);
+    }
+
+    // Verify the contributor is eligible (has a submission for this task)
+    let submissions = storage::get_task_submissions(env, task_id);
+    let mut eligible = false;
+    for i in 0..submissions.len() {
+        let sub_id = submissions.get(i).unwrap();
+        let submission = storage::get_submission(env, sub_id);
+        if submission.contributor == contributor {
+            eligible = true;
+            break;
+        }
+    }
+
+    if !eligible {
+        panic_with_error!(env, Error::Unauthorized);
+    }
+
+    // Idempotent duplicate handling
+    if storage::has_cancellation_acknowledgement(env, task_id, &contributor) {
+        return;
+    }
+
+    storage::set_cancellation_acknowledgement(env, task_id, &contributor);
+
+    events::emit_cancellation_acknowledged(env, task_id, &contributor);
+}
+
+/// Configure participation eligibility rules for a task.
+/// Callable by the poster while the task is still Open.
+pub fn set_task_eligibility(env: &Env, task_id: u64, poster: Address, eligibility: String) {
+    if !storage::task_exists(env, task_id) {
+        panic_with_error!(env, Error::TaskNotFound);
+    }
+
+    let task = storage::get_task(env, task_id);
+
+    if task.poster != poster {
+        panic_with_error!(env, Error::Unauthorized);
+    }
+
+    if task.status != TaskStatus::Open {
+        panic_with_error!(env, Error::InvalidTaskStatus);
+    }
+
+    storage::set_task_eligibility(env, task_id, &eligibility);
+
+    events::emit_eligibility_configured(env, task_id, &eligibility);
 }
