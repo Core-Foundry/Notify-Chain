@@ -30,6 +30,8 @@ import { TemplateService } from '../services/template-service';
 import { handleTemplateRoutes } from './template-routes';
 import { sendOk, sendErr, sendJson, ErrorCode } from '../utils/response';
 import { normalizePaginationParams } from '../utils/pagination';
+import { handleEventRecordRequest } from './event-record-api';
+import { EventRecordRetrievalService } from '../services/event-record-retrieval';
 import {
   handleApiError,
   handleOperationalError,
@@ -205,10 +207,10 @@ export interface EventsServerOptions {
   /** Optional DataExportService override for administrative exports (#850). */
   dataExportService?: DataExportService | null;
   /**
-   * Optional SSE feed at GET /api/events/stream. Omitted or disabled leaves
-   * that path as 404 so existing poll clients are unchanged.
+   * Unified active/archived event record retrieval service (#1319). Omitted
+   * or null leaves the endpoint returning 503.
    */
-  eventStream?: { enabled: boolean; heartbeatMs?: number } | null;
+  eventRecordRetrieval?: EventRecordRetrievalService | null;
 }
 
 type ServiceStatus = 'ok' | 'error' | 'not_configured';
@@ -805,6 +807,20 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
           logger.error('Event latency diagnostics failed', { error, requestId, correlationId });
           sendErr(res, 500, 'Diagnostics unavailable', ErrorCode.INTERNAL_ERROR);
         });
+      return;
+    }
+
+    // GET /api/events/records/:eventId — unified active/archived retrieval (#1319)
+    // Dispatched before the /api/events prefix handler so the specific sub-path wins.
+    if (
+      await handleEventRecordRequest(
+        req,
+        res,
+        url,
+        { retrieval: options.eventRecordRetrieval },
+        { requestId, correlationId, startTime },
+      )
+    ) {
       return;
     }
 
