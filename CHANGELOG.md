@@ -1,5 +1,6 @@
 ## Unreleased
 
+- Add event aggregation by contract method — `GET /api/events/aggregations?groupBy=method|category` — grouping available events by their associated contract trigger method or notification category over a configurable window (`EVENT_AGGREGATION_WINDOW_MS`, plus validated per-request `windowMs` overrides), with group counts reconciling to the underlying event records and unsupported metadata reported through an explicit unmapped breakdown (#1318).
 - Add version-checked modification for pending scheduled notifications.
 - Add configurable overdue schedule recovery policies: execute, expire, or require operator intervention.
 - Add explicit contract event schema versioning (`get_event_schema_version`, `_v<N>` event names) and listener version handling (#1122). See `docs/EVENT_SCHEMA_VERSIONING.md`.

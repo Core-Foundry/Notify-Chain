@@ -30,6 +30,8 @@ import { TemplateService } from '../services/template-service';
 import { handleTemplateRoutes } from './template-routes';
 import { sendOk, sendErr, sendJson, ErrorCode } from '../utils/response';
 import { normalizePaginationParams } from '../utils/pagination';
+import { handleEventAggregationRequest } from './event-aggregation-api';
+import { EventAggregationService } from '../services/event-aggregation-service';
 import {
   handleApiError,
   handleOperationalError,
@@ -127,6 +129,12 @@ export interface EventsServerOptions {
   stellarNetwork?: string;
   stellarNetworkPassphrase?: string;
   contractAddresses?: ContractConfig[];
+  /**
+   * Event aggregation service backing GET /api/events/aggregations (#1318).
+   * Holds the configured aggregation window; omitted falls back to the
+   * process-wide default service.
+   */
+  eventAggregationService?: EventAggregationService | null;
   discordWebhookUrl?: string;
   webhookSecrets?: WebhookSecret[];
   apiKeys?: Array<{ key: string; name?: string }>;
@@ -805,6 +813,24 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
           logger.error('Event latency diagnostics failed', { error, requestId, correlationId });
           sendErr(res, 500, 'Diagnostics unavailable', ErrorCode.INTERNAL_ERROR);
         });
+      return;
+    }
+
+    // GET /api/events/aggregations?groupBy=method|category&windowMs=<ms>
+    //
+    // Groups the events available in the registry by contract method or
+    // notification category over the configured window (#1318). Dispatched
+    // before the /api/events prefix handler below so the more specific
+    // path wins.
+    if (
+      handleEventAggregationRequest(
+        req,
+        res,
+        url,
+        { service: options.eventAggregationService },
+        { requestId, correlationId, startTime },
+      )
+    ) {
       return;
     }
 

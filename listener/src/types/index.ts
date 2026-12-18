@@ -105,6 +105,8 @@ export interface Config {
   api?: ApiConfig;
   /** High-volume event batching settings (feature: batched delivery). */
   eventBatching?: EventBatchingConfig;
+  /** Event aggregation settings (feature: aggregation by contract method). */
+  eventAggregation?: EventAggregationConfig;
   /** Periodic digest summary settings (feature: digest delivery). */
   digest?: DigestConfig;
   /** Localization (i18n) settings (feature: template separation). */
@@ -113,6 +115,15 @@ export interface Config {
   dryRun?: boolean;
   /** Circuit breaker configuration for RPC failure handling. */
   circuitBreaker?: CircuitBreakerConfig;
+}
+
+/**
+ * Event aggregation settings (#1318). Controls the aggregation period used
+ * when grouping available events by contract method or category.
+ */
+export interface EventAggregationConfig {
+  /** Aggregation window in milliseconds (default: 1 hour). */
+  windowMs: number;
 }
 
 /**

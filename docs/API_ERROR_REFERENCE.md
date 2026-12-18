@@ -407,6 +407,7 @@ npm run validate:batch
 | 400 | `Missing required fields` | `POST /api/templates` | Add required template fields |
 | 400 | `Invalid template ID` | `/api/templates/:id` | Use a numeric ID |
 | 400 | `Missing unique key` | `/api/templates` | Supply the unique key |
+| 400 | `Invalid event aggregation request` (`details` list) | `GET /api/events/aggregations` | Use `groupBy=method\|category` and an integer `windowMs` within 1 s–30 d |
 | 401 | `Missing signature header` | `POST /api/webhooks` | Sign the request |
 | 401 | `Missing key-id header` | `POST /api/webhooks` | Send the key-id |
 | 401 | `Unknown key-id` | `POST /api/webhooks` | Register/correct the key-id |
