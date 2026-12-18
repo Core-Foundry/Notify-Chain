@@ -484,8 +484,17 @@ export class EventSubscriber {
   ): Promise<boolean> {
     correlationId = correlationId || requestId || generateCorrelationId();
     const eventStart = Date.now();
+    const normalizationStart = Date.now();
     const normalized = normalizeSorobanEvent(event, {
       contractAddress: contractConfig.address,
+    });
+    logger.info('Event processing stage complete', {
+      requestId: correlationId,
+      correlationId,
+      contractAddress: contractConfig.address,
+      eventId: event.id,
+      stage: 'normalization',
+      durationMs: Date.now() - normalizationStart,
     });
     if (!normalized.ok) {
       logger.warn('Skipping event that failed normalization', {
