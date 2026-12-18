@@ -34,7 +34,7 @@ describe('NetworkHealthWidget', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Healthy'));
     expect(screen.getByText('testnet')).toBeInTheDocument();
     expect(screen.queryByText('None yet')).toBeNull();
-    expect(screen.getByText('80 ms')).toBeInTheDocument();
+    expect(screen.getByTestId('rpc-latency-latest')).toHaveTextContent('80 ms');
   });
 
   it('reads the 503 body and reports the network as unavailable', async () => {
@@ -72,5 +72,37 @@ describe('NetworkHealthWidget', () => {
 
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Healthy (stale)'));
     expect(screen.getByText(/Status is stale/)).toBeInTheDocument();
+  });
+
+  // Issue #1295: RPC latency visualization.
+  it('renders the RPC latency readout and trend chart in milliseconds', async () => {
+    global.fetch = jest.fn(() =>
+      jsonResponse({
+        ...healthy,
+        services: { stellarRpc: { status: 'ok', latencyMs: 1234.4 } },
+      }),
+    ) as unknown as typeof fetch;
+    render(<NetworkHealthWidget healthUrl="http://l/health" now={() => NOW} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('rpc-latency-latest')).toHaveTextContent('1,234 ms'),
+    );
+    expect(screen.getByRole('img', { name: /RPC latency trend/ })).toBeInTheDocument();
+    expect(screen.getByText('Unit: ms')).toBeInTheDocument();
+  });
+
+  it('shows a placeholder when the backend does not expose latency', async () => {
+    global.fetch = jest.fn(() =>
+      jsonResponse({ ...healthy, services: { stellarRpc: { status: 'ok' } } }),
+    ) as unknown as typeof fetch;
+    render(<NetworkHealthWidget healthUrl="http://l/health" now={() => NOW} />);
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('Latency measurements are not available from the backend.'),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByRole('img', { name: /RPC latency trend/ })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/NaN/);
   });
 });
