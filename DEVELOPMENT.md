@@ -13,9 +13,10 @@
    - [Dashboard (React/TypeScript)](#dashboard-reacttypescript)
 5. [Testing & Quality Assurance](#testing--quality-assurance)
 6. [Environment Variables](#environment-variables)
-7. [Troubleshooting](#troubleshooting)
-8. [Development Workflows](#development-workflows)
-9. [Contributing Guidelines](#contributing-guidelines)
+7. [Local Stellar Network Integration Guide](#local-stellar-network-integration-guide)
+8. [Troubleshooting](#troubleshooting)
+9. [Development Workflows](#development-workflows)
+10. [Contributing Guidelines](#contributing-guidelines)
 
 ---
 
@@ -514,8 +515,10 @@ npx prettier --write "src/**/*.{ts,tsx}"
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `STELLAR_NETWORK` | No | `testnet` | Stellar network (`testnet`, `mainnet`) |
-| `STELLAR_RPC_URL` | No | `https://soroban-testnet.stellar.org:443` | Stellar RPC endpoint |
+| `STELLAR_NETWORK` | No | `testnet` | Stellar network (`testnet`, `mainnet`, `local`) |
+| `STELLAR_RPC_URL` | No | `https://soroban-testnet.stellar.org:443` | Stellar RPC endpoint (e.g. `http://localhost:8000/soroban/rpc` for local) |
+| `STELLAR_NETWORK_PASSPHRASE` | No | Network default | Network passphrase used for signing (required for local networks) |
+| `STELLAR_RPC_ENDPOINTS` | No | - | Comma-separated list of RPC endpoints for local/fallback use |
 | `CONTRACT_ADDRESSES` | Yes | `[]` | JSON array of contracts to monitor |
 | `POLL_INTERVAL_MS` | No | `30000` | How often to poll for events (ms) |
 | `MAX_RECONNECT_ATTEMPTS` | No | `5` | Max reconnection attempts |
@@ -542,6 +545,177 @@ npx prettier --write "src/**/*.{ts,tsx}"
   }
 ]
 ```
+
+---
+
+## Local Stellar Network Integration Guide
+
+This guide explains how to connect NotifyChain components (contracts, listener, and dashboard) to a **local Stellar/Soroban development network** instead of testnet or mainnet. Use it when you want fast, offline-friendly iteration without depending on public RPC endpoints.
+
+### Local Network Prerequisites
+
+Before configuring NotifyChain for a local network, make sure you have:
+
+1. **A local Stellar/Soroban node** running and reachable on your machine.
+   - The easiest option is the standalone local network bundled with Stellar CLI / Soroban:
+     ```bash
+     # Start a local standalone network (RPC + Horizon + core)
+     stellar network start local
+     ```
+   - Alternatively, run a local node via Docker (e.g. `stellar/quickstart` with `--local`) and expose the RPC port (commonly `8000`) and Horizon port (commonly `8000`/`8001` depending on image).
+   - Confirm the RPC endpoint responds before continuing (see [Verifying Connectivity](#verifying-connectivity)).
+
+2. **A funded local account** to deploy and invoke contracts.
+   ```bash
+   # Create a local identity bound to the local network
+   stellar keys generate local-dev --network local
+
+   # Fund it from the local network's friendbot / root account
+   stellar keys fund local-dev --network local
+   ```
+   - Local networks usually expose a friendbot endpoint (e.g. `http://localhost:8000/friendbot`). If `stellar keys fund` is unavailable for your setup, fund the account using the local network's root secret key or friendbot URL directly.
+
+3. **A deployed contract ID** on the local network.
+   ```bash
+   cd contract/contracts/hello-world
+   stellar contract build
+   stellar contract deploy \
+     --wasm target/wasm32-unknown-unknown/release/hello_world.wasm \
+     --source local-dev \
+     --network local
+   ```
+   - Copy the returned contract ID (starts with `C...`) — you will need it for `CONTRACT_ADDRESSES` in the listener and for the dashboard configuration.
+
+4. **The local network passphrase** (required for signing transactions against a local network).
+   - The standalone local network typically uses the passphrase `Standalone Network ; February 2017`.
+   - Verify the exact value from your node's configuration or `stellar network ls` output.
+
+### Example Configurations
+
+#### Listener `.env` (local network)
+
+```bash
+# Point the listener at the local Stellar/Soroban network
+STELLAR_NETWORK=local
+STELLAR_RPC_URL=http://localhost:8000/soroban/rpc
+STELLAR_NETWORK_PASSPHRASE="Standalone Network ; February 2017"
+
+# Local RPC endpoint entries (used for health checks / fallbacks)
+STELLAR_RPC_ENDPOINTS=http://localhost:8000/soroban/rpc
+
+# Contract deployed on the local network
+CONTRACT_ADDRESSES=[{"address":"C_LOCAL_CONTRACT_ID","events":["*"]}]
+
+# Faster polling is convenient on a local network
+POLL_INTERVAL_MS=5000
+MAX_RECONNECT_ATTEMPTS=5
+RECONNECT_DELAY_MS=2000
+
+# API + CORS
+EVENTS_API_PORT=8787
+EVENTS_API_CORS_ORIGIN=http://localhost:5173
+
+# Database
+DATABASE_PATH=./data/notifications.db
+```
+
+> **Note**: If your local node exposes RPC on a different port (e.g. `8000` for Horizon and `8001` for RPC), update `STELLAR_RPC_URL` and `STELLAR_RPC_ENDPOINTS` accordingly. Always include the `/soroban/rpc` path when the node serves Soroban RPC under that route.
+
+#### Dashboard `.env` (local network)
+
+Create `dashboard/.env.local` (or `.env`) with:
+
+```bash
+# Local Stellar network configuration for the dashboard
+VITE_STELLAR_NETWORK=local
+VITE_STELLAR_RPC_URL=http://localhost:8000/soroban/rpc
+VITE_STELLAR_NETWORK_PASSPHRASE="Standalone Network ; February 2017"
+
+# Local RPC endpoint entries
+VITE_STELLAR_RPC_ENDPOINTS=http://localhost:8000/soroban/rpc
+
+# Contract IDs to display
+VITE_CONTRACT_ADDRESSES=C_LOCAL_CONTRACT_ID
+
+# Listener API
+VITE_API_BASE_URL=http://localhost:8787
+```
+
+> **Note**: Vite only exposes variables prefixed with `VITE_` to the browser. Restart `npm run dev` after changing any `VITE_*` variable.
+
+### Verifying Connectivity
+
+Run these checks after starting your local node and configuring the components.
+
+#### 1. Verify the local RPC endpoint
+
+```bash
+# Check the RPC endpoint is reachable (getHealth)
+curl -s -X POST http://localhost:8000/soroban/rpc \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}'
+```
+
+A healthy node returns a JSON response containing `"status":"healthy"`.
+
+```bash
+# Check the latest ledger (getLatestLedger)
+curl -s -X POST http://localhost:8000/soroban/rpc \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"getLatestLedger"}'
+```
+
+#### 2. Verify the listener health and API
+
+```bash
+# Listener health endpoint
+curl -s http://localhost:8787/health
+
+# Listener events endpoint
+curl -s http://localhost:8787/api/events
+```
+
+#### 3. Verify the local account and contract
+
+```bash
+# Confirm the local identity exists and is funded
+stellar keys address local-dev
+stellar account info --account $(stellar keys address local-dev) --network local
+
+# Confirm the contract is deployed on the local network
+stellar contract invoke \
+  --id C_LOCAL_CONTRACT_ID \
+  --source local-dev \
+  --network local \
+  -- \
+  get_admin
+```
+
+#### 4. Run the repository helper scripts
+
+```bash
+# Check that all required tools and versions are installed
+./scripts/check-prereqs.sh
+
+# Run the environment doctor to validate local network configuration
+./scripts/doctor.sh
+```
+
+Both scripts should exit with status `0`. `scripts/doctor.sh` validates your environment variables, RPC reachability, and contract configuration; fix any reported issues before continuing.
+
+### Common Local Network Misconfigurations
+
+| Symptom | Likely Cause | Fix |
+|---------|--------------|-----|
+| `invalid network passphrase` / signature verification errors | Wrong `STELLAR_NETWORK_PASSPHRASE` for the local network | Set it to the passphrase reported by your local node (commonly `Standalone Network ; February 2017`) |
+| `connection refused` / `ECONNREFUSED` from listener | Incorrect `STELLAR_RPC_URL` or node not running | Confirm the node is running and the URL includes the correct host, port, and `/soroban/rpc` path |
+| `404` or `method not found` from RPC | RPC URL points at Horizon instead of Soroban RPC | Use the Soroban RPC endpoint (e.g. `http://localhost:8000/soroban/rpc`), not the Horizon endpoint |
+| `insufficient balance` / `account not found` on deploy or invoke | Local account is unfunded | Fund the account with `stellar keys fund local-dev --network local` or via the local friendbot |
+| Listener starts but no events appear | Missing or wrong contract ID in `CONTRACT_ADDRESSES` | Deploy the contract locally and paste the returned `C...` ID into `CONTRACT_ADDRESSES` |
+| Dashboard shows no data / "Failed to fetch events" | `VITE_STELLAR_NETWORK` or `VITE_API_BASE_URL` not set, or dev server not restarted | Set the `VITE_*` variables in `dashboard/.env.local` and restart `npm run dev` |
+| `STELLAR_NETWORK=local` rejected by config validation | Listener config only accepts known network names | Ensure `STELLAR_NETWORK=local` is supported by your listener version, or use the custom RPC URL with the matching network passphrase |
+| Events detected but notifications fail | `DISCORD_WEBHOOK_URL` missing/invalid | Set a valid webhook URL or disable Discord notifications for local testing |
+| `scripts/doctor.sh` reports RPC unreachable | Local node started on a different port or still booting | Wait for the node to finish starting, then re-run `./scripts/doctor.sh` |
 
 ---
 
@@ -791,6 +965,7 @@ Before considering your setup complete, verify:
 - [ ] Dashboard loads at http://localhost:5173
 - [ ] API health check passes (http://localhost:8787/health)
 - [ ] All tests pass
+- [ ] (Local network) `./scripts/check-prereqs.sh` and `./scripts/doctor.sh` pass
 
 ---
 

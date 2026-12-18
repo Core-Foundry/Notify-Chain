@@ -1,7 +1,14 @@
-use crate::types::{ApiCredential, ApiCredentialRotation, Task};
+use crate::types::{
+    ApiCredential, ApiCredentialRotation, EventSchemaId, Task, EVENT_SCHEMA_API,
+    EVENT_SCHEMA_CONTRACT, EVENT_SCHEMA_DISPUTE, EVENT_SCHEMA_SUBMISSION, EVENT_SCHEMA_TASK,
+};
 use soroban_sdk::{symbol_short, Address, Env, String};
 
 /// Emit TaskCreated event
+///
+/// Schema: `task/v1` (see [`EVENT_SCHEMA_TASK`]). The schema identifier is
+/// appended as the trailing payload element so legacy consumers that decode
+/// only the leading fields remain compatible.
 pub fn emit_task_created(env: &Env, task: &Task) {
     env.events().publish(
         (symbol_short!("task"), symbol_short!("created")),
@@ -11,6 +18,7 @@ pub fn emit_task_created(env: &Env, task: &Task) {
             task.title.clone(),
             task.reward,
             task.deadline,
+            EventSchemaId::new(EVENT_SCHEMA_TASK),
         ),
     );
 }
@@ -25,7 +33,13 @@ pub fn emit_work_submitted(
 ) {
     env.events().publish(
         (symbol_short!("work"), symbol_short!("submit")),
-        (task_id, submission_id, contributor.clone(), work_url.clone()),
+        (
+            task_id,
+            submission_id,
+            contributor.clone(),
+            work_url.clone(),
+            EventSchemaId::new(EVENT_SCHEMA_SUBMISSION),
+        ),
     );
 }
 
@@ -39,7 +53,13 @@ pub fn emit_submission_approved(
 ) {
     env.events().publish(
         (symbol_short!("sub"), symbol_short!("approved")),
-        (task_id, submission_id, contributor.clone(), reward),
+        (
+            task_id,
+            submission_id,
+            contributor.clone(),
+            reward,
+            EventSchemaId::new(EVENT_SCHEMA_SUBMISSION),
+        ),
     );
 }
 
@@ -52,7 +72,12 @@ pub fn emit_submission_rejected(
 ) {
     env.events().publish(
         (symbol_short!("sub"), symbol_short!("rejected")),
-        (task_id, submission_id, contributor.clone()),
+        (
+            task_id,
+            submission_id,
+            contributor.clone(),
+            EventSchemaId::new(EVENT_SCHEMA_SUBMISSION),
+        ),
     );
 }
 
@@ -60,7 +85,11 @@ pub fn emit_submission_rejected(
 pub fn emit_task_cancelled(env: &Env, task_id: u64, poster: &Address) {
     env.events().publish(
         (symbol_short!("task"), symbol_short!("cancel")),
-        (task_id, poster.clone()),
+        (
+            task_id,
+            poster.clone(),
+            EventSchemaId::new(EVENT_SCHEMA_TASK),
+        ),
     );
 }
 
@@ -81,6 +110,7 @@ pub fn emit_dispute_raised(
             raiser.clone(),
             reason.clone(),
             resolution_deadline,
+            EventSchemaId::new(EVENT_SCHEMA_DISPUTE),
         ),
     );
 }
@@ -102,6 +132,7 @@ pub fn emit_dispute_resolved(
             submission_id,
             resolver.clone(),
             ruling.clone(),
+            EventSchemaId::new(EVENT_SCHEMA_DISPUTE),
         ),
     );
 }
@@ -124,6 +155,7 @@ pub fn emit_dispute_escalated(
             submission_id,
             escalated_by.clone(),
             resolution_deadline,
+            EventSchemaId::new(EVENT_SCHEMA_DISPUTE),
         ),
     );
 }
@@ -137,6 +169,7 @@ pub fn emit_api_key_registered(env: &Env, credential: &ApiCredential) {
             credential.id,
             credential.label.clone(),
             credential.fingerprint.clone(),
+            EventSchemaId::new(EVENT_SCHEMA_API),
         ),
     );
 }
@@ -151,6 +184,7 @@ pub fn emit_api_key_rotated(env: &Env, rotation: &ApiCredentialRotation) {
             rotation.new_credential_id,
             rotation.actor.clone(),
             rotation.reason.clone(),
+            EventSchemaId::new(EVENT_SCHEMA_API),
         ),
     );
 }
@@ -159,7 +193,11 @@ pub fn emit_api_key_rotated(env: &Env, rotation: &ApiCredentialRotation) {
 pub fn emit_api_key_revoked(env: &Env, organization: &Address, credential_id: u64) {
     env.events().publish(
         (symbol_short!("api"), symbol_short!("revoke")),
-        (organization.clone(), credential_id),
+        (
+            organization.clone(),
+            credential_id,
+            EventSchemaId::new(EVENT_SCHEMA_API),
+        ),
     );
 }
 
@@ -167,7 +205,11 @@ pub fn emit_api_key_revoked(env: &Env, organization: &Address, credential_id: u6
 pub fn emit_admin_transfer_proposed(env: &Env, current_admin: &Address, proposed_admin: &Address) {
     env.events().publish(
         (symbol_short!("admin"), symbol_short!("proposed")),
-        (current_admin.clone(), proposed_admin.clone()),
+        (
+            current_admin.clone(),
+            proposed_admin.clone(),
+            EventSchemaId::new(EVENT_SCHEMA_CONTRACT),
+        ),
     );
 }
 
@@ -175,7 +217,10 @@ pub fn emit_admin_transfer_proposed(env: &Env, current_admin: &Address, proposed
 pub fn emit_admin_transfer_accepted(env: &Env, new_admin: &Address) {
     env.events().publish(
         (symbol_short!("admin"), symbol_short!("accepted")),
-        new_admin.clone(),
+        (
+            new_admin.clone(),
+            EventSchemaId::new(EVENT_SCHEMA_CONTRACT),
+        ),
     );
 }
 
@@ -183,6 +228,9 @@ pub fn emit_admin_transfer_accepted(env: &Env, new_admin: &Address) {
 pub fn emit_admin_transfer_cancelled(env: &Env, admin: &Address) {
     env.events().publish(
         (symbol_short!("admin"), symbol_short!("cancel")),
-        admin.clone(),
+        (
+            admin.clone(),
+            EventSchemaId::new(EVENT_SCHEMA_CONTRACT),
+        ),
     );
 }
