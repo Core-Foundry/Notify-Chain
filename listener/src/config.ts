@@ -70,6 +70,7 @@ function trimEnv(name: string): string | undefined {
 // Keep this list in sync with the "Required" column in
 // ENVIRONMENT_VARIABLES_AND_SECRETS.md.
 const REQUIRED_ENV_VARS = ['CONTRACT_ADDRESSES'];
+export const MAX_EVENT_BATCH_SIZE = 1000;
 
 function validateRequiredEnvVars(): void {
   const missing = REQUIRED_ENV_VARS.filter((name) => !trimEnv(name));
@@ -733,6 +734,11 @@ export function validateConfig(config: Config): void {
 
   if (config.eventBatchSize < 1) {
     errors.push(`EVENT_BATCH_SIZE must be >= 1 (received: ${config.eventBatchSize}).`);
+  }
+  if (config.eventBatchSize > MAX_EVENT_BATCH_SIZE) {
+    errors.push(
+      `EVENT_BATCH_SIZE must be <= ${MAX_EVENT_BATCH_SIZE} (received: ${config.eventBatchSize}).`,
+    );
   }
 
   if (config.maxReconnectAttempts < 1) {

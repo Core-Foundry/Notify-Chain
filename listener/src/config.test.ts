@@ -1,4 +1,4 @@
-import { ConfigError, loadConfig, validateConfig } from './config';
+import { ConfigError, loadConfig, MAX_EVENT_BATCH_SIZE, validateConfig } from './config';
 
 describe('Config validation', () => {
   const originalEnv = process.env;
@@ -80,6 +80,20 @@ describe('Config validation', () => {
     process.env.EVENT_BATCH_SIZE = '250';
 
     expect(loadConfig().eventBatchSize).toBe(250);
+  });
+
+  it('accepts the maximum blockchain event batch size', () => {
+    process.env.EVENT_BATCH_SIZE = String(MAX_EVENT_BATCH_SIZE);
+
+    expect(() => validateConfig(loadConfig())).not.toThrow();
+  });
+
+  it('rejects a blockchain event batch size above the maximum', () => {
+    process.env.EVENT_BATCH_SIZE = String(MAX_EVENT_BATCH_SIZE + 1);
+
+    expect(() => validateConfig(loadConfig())).toThrow(
+      `EVENT_BATCH_SIZE must be <= ${MAX_EVENT_BATCH_SIZE} (received: ${MAX_EVENT_BATCH_SIZE + 1}).`,
+    );
   });
 
   it('rejects a non-integer blockchain event batch size', () => {
