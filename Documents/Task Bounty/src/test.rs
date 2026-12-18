@@ -947,3 +947,172 @@ fn test_custom_resolution_period_applied_to_new_disputes() {
     let dispute = client.get_dispute(&1u64);
     assert_eq!(dispute.resolution_deadline, now + 3_600);
 }
+
+// ============================================================================
+// Contract state query pagination tests  (#1350)
+// ============================================================================
+
+/// Creates `count` tasks owned by `poster` and returns their ids in order.
+fn create_tasks(
+    env: &Env,
+    client: &TaskBountyContractClient,
+    poster: &Address,
+    token: &Address,
+    count: u32,
+) -> Vec<u64> {
+    let mut ids = Vec::new(env);
+    for i in 0..count {
+        let title = String::from_str(env, "Task");
+        let description = String::from_str(env, "Description");
+        let id = client.create_task(
+            poster,
+            &title,
+            &description,
+            token,
+            &10_000_000,
+            &(env.ledger().timestamp() + 86_400),
+            &1,
+        );
+        ids.push_back(id);
+    }
+    ids
+}
+
+#[test]
+fn test_pagination_first_page() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let ids = create_tasks(&env, &client, &poster, &token_client.address, 5);
+
+    let page = client.get_tasks_paginated(&None, &2);
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items.get(0).unwrap(), ids.get(0).unwrap());
+    assert_eq!(page.items.get(1).unwrap(), ids.get(1).unwrap());
+    assert!(page.next_cursor.is_some());
+    assert_eq!(page.next_cursor.unwrap(), ids.get(1).unwrap());
+}
+
+#[test]
+fn test_pagination_subsequent_pages_with_cursor() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let ids = create_tasks(&env, &client, &poster, &token_client.address, 5);
+
+    let page1 = client.get_tasks_paginated(&None, &2);
+    let cursor1 = page1.next_cursor.unwrap();
+
+    let page2 = client.get_tasks_paginated(&Some(cursor1), &2);
+    assert_eq!(page2.items.len(), 2);
+    assert_eq!(page2.items.get(0).unwrap(), ids.get(2).unwrap());
+    assert_eq!(page2.items.get(1).unwrap(), ids.get(3).unwrap());
+    assert!(page2.next_cursor.is_some());
+
+    let cursor2 = page2.next_cursor.unwrap();
+    let page3 = client.get_tasks_paginated(&Some(cursor2), &2);
+    assert_eq!(page3.items.len(), 1);
+    assert_eq!(page3.items.get(0).unwrap(), ids.get(4).unwrap());
+    assert!(page3.next_cursor.is_none());
+}
+
+#[test]
+fn test_pagination_concatenation_has_no_duplicates_or_gaps() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let ids = create_tasks(&env, &client, &poster, &token_client.address, 7);
+
+    let mut collected = Vec::new(&env);
+    let mut cursor: Option<u64> = None;
+    loop {
+        let page = client.get_tasks_paginated(&cursor, &3);
+        for i in 0..page.items.len() {
+            collected.push_back(page.items.get(i).unwrap());
+        }
+        match page.next_cursor {
+            Some(c) => cursor = Some(c),
+            None => break,
+        }
+    }
+
+    assert_eq!(collected.len(), ids.len());
+    for i in 0..ids.len() {
+        assert_eq!(collected.get(i).unwrap(), ids.get(i).unwrap());
+    }
+}
+
+#[test]
+fn test_pagination_boundaries_are_deterministic() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    create_tasks(&env, &client, &poster, &token_client.address, 4);
+
+    let first = client.get_tasks_paginated(&None, &2);
+    let second = client.get_tasks_paginated(&None, &2);
+
+    assert_eq!(first.items.len(), second.items.len());
+    for i in 0..first.items.len() {
+        assert_eq!(first.items.get(i).unwrap(), second.items.get(i).unwrap());
+    }
+    assert_eq!(first.next_cursor, second.next_cursor);
+}
+
+#[test]
+fn test_pagination_empty_collection() {
+    let (env, _, _, _, _, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let page = client.get_tasks_paginated(&None, &10);
+    assert_eq!(page.items.len(), 0);
+    assert!(page.next_cursor.is_none());
+}
+
+#[test]
+fn test_pagination_limit_clamping() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    create_tasks(&env, &client, &poster, &token_client.address, 3);
+
+    // Zero limit is clamped to a valid minimum (1)
+    let page_zero = client.get_tasks_paginated(&None, &0);
+    assert_eq!(page_zero.items.len(), 1);
+
+    // Excessively large limit is clamped to the maximum page size
+    let page_huge = client.get_tasks_paginated(&None, &u32::MAX);
+    assert!(page_huge.items.len() <= 3);
+    assert_eq!(page_huge.items.len(), 3);
+}
+
+#[test]
+#[should_panic(expected = "InvalidCursor")]
+fn test_pagination_rejects_out_of_range_cursor() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    create_tasks(&env, &client, &poster, &token_client.address, 2);
+
+    client.get_tasks_paginated(&Some(999u64), &2);
+}
+
+#[test]
+#[should_panic(expected = "InvalidCursor")]
+fn test_pagination_rejects_zero_cursor() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    create_tasks(&env, &client, &poster, &token_client.address, 2);
+
+    client.get_tasks_paginated(&Some(0u64), &2);
+}
+
+#[test]
+#[should_panic(expected = "InvalidCursor")]
+fn test_pagination_rejects_cursor_on_empty_collection() {
+    let (env, _, _, _, _, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    client.get_tasks_paginated(&Some(1u64), &2);
+}

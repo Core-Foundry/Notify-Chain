@@ -11,6 +11,36 @@ use soroban_sdk::{contracttype, Address, BytesN, Map, String, Vec};
 /// | 1       | 2026-07-26 | Initial versioned notification payloads    |
 pub const CURRENT_NOTIFICATION_VERSION: u32 = 1;
 
+/// Stable schema identifier for the notification payload schema (issue #1349).
+///
+/// Downstream applications use this identifier together with
+/// [`CURRENT_NOTIFICATION_VERSION`] to determine the exact structure expected
+/// for a contract event payload. The identifier names the *family* of schema
+/// (it does not change when the version is bumped); the version distinguishes
+/// individual schema revisions.
+///
+/// Versioning rules:
+/// - Additive, backwards-compatible changes (e.g. new optional fields) bump
+///   [`CURRENT_NOTIFICATION_VERSION`] by one minor step and keep this identifier.
+/// - Breaking changes (field removal, type change, reordering) bump
+///   [`CURRENT_NOTIFICATION_VERSION`] and must be documented in the table above.
+/// - Consumers must reject payloads whose `schema_id` they do not recognise, or
+///   whose `schema_version` they do not support, and should fall back to the
+///   legacy path (payloads without schema fields are treated as version 1).
+pub const NOTIFICATION_EVENT_SCHEMA_ID: &str = "autoshare.notification.event";
+
+/// Schema identifier for archived notification records.
+///
+/// Archived records are immutable snapshots of processed notifications and use
+/// their own schema family so consumers can distinguish them from live events.
+pub const ARCHIVED_NOTIFICATION_SCHEMA_ID: &str = "autoshare.notification.archived";
+
+/// Schema identifier for audit records.
+///
+/// Audit records are append-only lifecycle entries; their schema is versioned
+/// independently of notification payloads.
+pub const AUDIT_RECORD_SCHEMA_ID: &str = "autoshare.notification.audit";
+
 /// AutoShare group details.
 ///
 /// # Field ordering (storage optimization — issue #371)
@@ -107,6 +137,16 @@ pub struct ScheduledNotification {
     pub title: String,
     /// Protocol version of this notification payload (see [`CURRENT_NOTIFICATION_VERSION`]).
     pub version: u32,
+    /// Stable schema identifier for this payload (see [`NOTIFICATION_EVENT_SCHEMA_ID`]).
+    ///
+    /// Consumers use this together with `version` to select the correct
+    /// deserialization schema. Payloads emitted before issue #1349 omit this
+    /// field and must be treated as `NOTIFICATION_EVENT_SCHEMA_ID` at
+    /// version `1` for backwards compatibility.
+    pub schema_id: String,
+    /// Schema version of this payload; mirrors `version` and is provided so
+    /// consumers can key off a single, explicitly named field.
+    pub schema_version: u32,
 }
 
 /// Mutable descriptive metadata for an AutoShare group (notification channel).
@@ -149,6 +189,10 @@ pub struct ArchivedNotification {
     pub archived_at: u64,
     /// Reason the notification left active storage (`expired`, `cancelled`, `delivered`).
     pub archive_reason: String,
+    /// Stable schema identifier for archived records (see [`ARCHIVED_NOTIFICATION_SCHEMA_ID`]).
+    pub schema_id: String,
+    /// Schema version of this archived record; mirrors `version`.
+    pub schema_version: u32,
 }
 
 /// A single on-chain payment record.
@@ -200,6 +244,10 @@ pub struct AuditRecord {
     pub actor: Address,
     /// Ledger timestamp (seconds) when the action occurred.
     pub timestamp: u64,
+    /// Stable schema identifier for audit records (see [`AUDIT_RECORD_SCHEMA_ID`]).
+    pub schema_id: String,
+    /// Schema version of this audit record (see [`CURRENT_NOTIFICATION_VERSION`]).
+    pub schema_version: u32,
 }
 
 // ============================================================================
