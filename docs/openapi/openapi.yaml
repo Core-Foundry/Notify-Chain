@@ -184,7 +184,8 @@ paths:
       summary: List indexed events
       description: |
         Returns events from the in-process event registry. The optional `limit`
-        query parameter caps the number of events returned.
+        query parameter caps the number of events returned. The optional
+        `network` parameter restricts results to a configured network identifier.
       operationId: listEvents
       parameters:
         - name: limit
@@ -194,6 +195,12 @@ paths:
           schema:
             type: integer
             minimum: 1
+        - name: network
+          in: query
+          required: false
+          description: Configured Stellar network identifier.
+          schema:
+            type: string
       responses:
         '200':
           description: Event list.
@@ -209,6 +216,9 @@ paths:
                         properties:
                           count:
                             type: integer
+                          network:
+                            type: string
+                            nullable: true
                           events:
                             type: array
                             items:
@@ -221,11 +231,86 @@ paths:
                     - eventId: evt-123
                       contractAddress: CXXXX...
                       eventName: transfer
+                      network: testnet
                       ledger: 1000
                       type: notification
                       topic: ['transfer']
                       value: '100'
                       receivedAt: 1700000000000
+        '400':
+          description: Unknown network identifier.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Stored event metadata uses an unsupported version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/events/batch:
+    get:
+      tags: [Events]
+      summary: Retrieve indexed events in a batch
+      description: |
+        Retrieves all matches for the requested event IDs. Duplicate IDs are
+        deduplicated in first-requested order. IDs matching multiple contracts
+        return every matching event. Missing IDs are listed in `missingIds`.
+        The configurable batch maximum defaults to 100 and cannot exceed 1000.
+      operationId: getEventsBatch
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          description: Comma-separated or repeated event IDs.
+          schema:
+            type: string
+        - name: network
+          in: query
+          required: false
+          description: Configured Stellar network identifier.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Matched events and identifiers that were not found.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          count: { type: integer }
+                          requestedCount: { type: integer }
+                          network:
+                            type: string
+                            nullable: true
+                          missingIds:
+                            type: array
+                            items:
+                              type: string
+                          events:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/DisplayEvent'
+        '400':
+          description: Empty IDs, unknown network, or batch exceeds the configured maximum.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Stored event metadata uses an unsupported version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 
   /api/events/history:
     get:
@@ -234,7 +319,8 @@ paths:
       description: |
         Returns events whose ledger number falls within the inclusive
         `[fromLedger, toLedger]` range. The range must not exceed 10 000
-        ledgers.
+        ledgers. The optional `network` parameter restricts results to a
+        configured network identifier.
       operationId: getEventsByLedgerRange
       parameters:
         - name: fromLedger
@@ -249,6 +335,12 @@ paths:
           schema:
             type: integer
             minimum: 0
+        - name: network
+          in: query
+          required: false
+          description: Configured Stellar network identifier.
+          schema:
+            type: string
       responses:
         '200':
           description: Events within the range.
@@ -265,12 +357,21 @@ paths:
                           count: { type: integer }
                           startLedger: { type: integer }
                           endLedger: { type: integer }
+                          network:
+                            type: string
+                            nullable: true
                           events:
                             type: array
                             items:
                               $ref: '#/components/schemas/DisplayEvent'
         '400':
-          description: Invalid ledger range.
+          description: Invalid ledger range or unknown network identifier.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Stored event metadata uses an unsupported version.
           content:
             application/json:
               schema:
@@ -2077,6 +2178,7 @@ components:
 
     DisplayEvent:
       type: object
+      required: [eventId, contractAddress, network, ledger, type, topic, value, receivedAt]
       properties:
         eventId:
           type: string
@@ -2085,6 +2187,9 @@ components:
         eventName:
           type: string
           nullable: true
+        network:
+          type: string
+          description: Network identifier used to retrieve the event.
         ledger:
           type: number
         type:
@@ -2099,6 +2204,19 @@ components:
           type: string
         receivedAt:
           type: number
+        metadataVersion:
+          type: integer
+          description: Normalized transaction metadata version (currently 2).
+        txMetadata:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Current transaction metadata representation.
+        rawTxMetadata:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Original metadata representation retained for migration safety.
 
     # ── Scheduling ─────────────────────────────────────────────────────────
     ScheduleNotificationInput:

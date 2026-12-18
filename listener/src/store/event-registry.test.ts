@@ -144,4 +144,50 @@ describe('EventRegistry', () => {
 
     expect(registry.getEventsByLedgerRange(20, 30).map((event) => event.ledger)).toEqual([20, 30]);
   });
+
+  it('keeps otherwise identical event IDs distinct across networks and filters queries by network', () => {
+    const registry = new EventRegistry(10);
+    const input = {
+      eventId: 'evt-shared',
+      contractAddress: 'CABC',
+      eventName: 'TaskCreated',
+      ledger: 100,
+      type: 'contract',
+      topic: [xdr.ScVal.scvSymbol('TaskCreated')],
+      value: xdr.ScVal.scvU32(42),
+    };
+
+    registry.addFromInput({ ...input, network: 'testnet' });
+    registry.addFromInput({ ...input, network: 'mainnet' });
+
+    expect(registry.count()).toBe(2);
+    expect(registry.getEvents(10, 'TESTNET').map((event) => event.network)).toEqual(['testnet']);
+    expect(registry.getEventsByLedgerRange(100, 100, 'mainnet')[0].network).toBe('mainnet');
+    expect(registry.has('evt-shared', 'CABC', 'mainnet')).toBe(true);
+    expect(registry.has('evt-shared', 'CABC')).toBe(true);
+  });
+
+  it('retrieves unique requested IDs in request order and returns every matching contract record', () => {
+    const registry = new EventRegistry(10);
+    for (const [eventId, contractAddress] of [
+      ['evt-1', 'CABC'],
+      ['evt-2', 'CABC'],
+      ['evt-1', 'CDEF'],
+    ]) {
+      registry.addFromInput({
+        eventId,
+        contractAddress,
+        eventName: null,
+        ledger: 1,
+        type: 'contract',
+        topic: [],
+        value: xdr.ScVal.scvU32(1),
+        network: 'testnet',
+      });
+    }
+
+    expect(registry.getEventsByIds(['evt-2', 'evt-1', 'evt-2'], 'testnet').map(
+      (event) => `${event.eventId}:${event.contractAddress}`,
+    )).toEqual(['evt-2:CABC', 'evt-1:CABC', 'evt-1:CDEF']);
+  });
 });
