@@ -45,6 +45,10 @@ import {
 } from './services/api-idempotency-service';
 import { DestinationService } from './services/destination-service';
 import { SecurityAuditService } from './services/security-audit';
+import {
+  EventRecordRetrievalService,
+  NotificationArchiveEventReader,
+} from './services/event-record-retrieval';
 
 dotenv.config();
 
@@ -176,6 +180,16 @@ async function main() {
     archiveStore = new ArchiveStore(db);
     archiveService = new ArchiveService(db, archiveCfg);
     await archiveService.initialize();
+
+    // Unified event record retrieval: active side reads processed_events via
+    // EventDeduplicationService; archived side reads notification_archive via
+    // ArchiveStore (#1319).
+    const eventRecordRetrieval = new EventRecordRetrievalService({
+      activeReader: deduplicationService ?? undefined,
+      archivedReader: archiveStore
+        ? new NotificationArchiveEventReader(archiveStore)
+        : undefined,
+    });
     if (archiveCfg.enabled) {
       archiveService.start();
       logger.info('ArchiveService started');
@@ -258,6 +272,7 @@ async function main() {
     archiveStore,
     archiveService,
     metricsStore,
+    eventRecordRetrieval,
     healthMonitor,
     deliveryReceiptRepository,
     ledgerRangeBackfill,
