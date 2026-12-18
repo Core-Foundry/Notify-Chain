@@ -11,6 +11,7 @@ import { formatTimestamp, toUtcIsoString } from '../utils/formatTime';
 import { useActiveTimeZone } from '../store/timezoneStore';
 import { getEventKindClass, getEventKindLabel, isKnownEventType } from '../utils/eventTypeMapping';
 import { CopyButton } from './CopyButton';
+import { WatchlistBadge } from './WatchlistControls';
 import type { DashboardColumnId } from '../utils/dashboardPreferences';
 
 function shortenAddress(address: string) {
@@ -135,6 +136,7 @@ export const EventExplorerCard = memo(function EventExplorerCard({
               {isPaused && (
                 <span className="event-explorer__badge event-explorer__badge--paused">Paused</span>
               )}
+              <WatchlistBadge address={event.contractAddress} />
             </div>
           </div>
         </div>
