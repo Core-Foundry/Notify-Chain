@@ -146,6 +146,14 @@ export class EventRegistry {
   }
 
   /**
+   * Returns all events in the registry.
+   * Used by services that need to filter or search across all events.
+   */
+  listAll(): DisplayEvent[] {
+    return Array.from(this.events.values());
+  }
+
+  /**
    * Returns all events whose ledger number falls within [startLedger, endLedger] (inclusive).
    * The caller is responsible for validating the range before calling this method.
    */
