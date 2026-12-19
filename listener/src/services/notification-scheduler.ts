@@ -16,6 +16,8 @@ import { DeliveryResult } from '../types/provider-capabilities';
 import { NotificationClaimLease, startClaimLease } from './notification-claim-lease';
 import { nextLocalOccurrence, readLocalSchedule } from './local-schedule';
 import { isWithinDeliveryWindow, nextDeliveryWindowOpening } from './delivery-window';
+import { TenantUsageService, resolveTenantIdFromMetadata } from './tenant-usage-service';
+import { getNotificationAnalyticsAggregator } from './notification-analytics';
 
 /**
  * Background scheduler that processes scheduled notifications
@@ -39,6 +41,8 @@ export class NotificationScheduler {
    */
   private providerRegistry: ProviderRegistry;
   private deliveryReceiptRepository?: DeliveryReceiptRepository;
+  private tenantUsageService?: TenantUsageService;
+  private analytics: ReturnType<typeof getNotificationAnalyticsAggregator>;
 
   constructor(
     repository: ScheduledNotificationRepository,
@@ -61,6 +65,44 @@ export class NotificationScheduler {
   /**
    * Start the scheduler
    */
+  setTenantUsageService(service: TenantUsageService | null): void {
+    this.tenantUsageService = service ?? undefined;
+  }
+
+  private async recordTenantDeliveryAttempt(
+    notification: ScheduledNotification,
+    deliveryResult: DeliveryResult,
+    requestId: string,
+  ): Promise<void> {
+    try {
+      if (!this.tenantUsageService || !notification.id) return;
+      let metadata: Record<string, unknown> | null = null;
+      try {
+        metadata = notification.metadata ? (JSON.parse(notification.metadata) as Record<string, unknown>) : null;
+      } catch {
+        metadata = null;
+      }
+      const tenantId = (notification as any).tenantId ?? resolveTenantIdFromMetadata(metadata);
+      if (!tenantId) return;
+      await this.tenantUsageService.recordDeliveryAttempt({
+        tenantId,
+        notificationId: notification.id,
+        notificationType: notification.notificationType,
+        metadata: {
+          requestId,
+          success: deliveryResult.success,
+          error: deliveryResult.errorMessage ?? null,
+        },
+      });
+    } catch (err) {
+      logger.warn('Failed to record tenant usage (delivery_attempt)', {
+        requestId,
+        notificationId: notification.id,
+        err,
+      });
+    }
+  }
+
   async start(): Promise<void> {
     if (this.isRunning) {
       logger.warn('Scheduler already running');
@@ -474,6 +516,7 @@ export class NotificationScheduler {
 
       // Execute notification based on type
       const deliveryResult = await this.executeNotification(notification, requestId);
+      await this.recordTenantDeliveryAttempt(notification, deliveryResult, requestId);
       await this.recordDeliveryReceipt(notification, executionAttempt, deliveryResult);
       receiptRecorded = true;
       const success = deliveryResult.success;
