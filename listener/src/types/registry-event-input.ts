@@ -1,5 +1,6 @@
 import * as StellarSDK from '@stellar/stellar-sdk';
 import { RawEventPayload, TransactionMetadata } from './transaction-metadata';
+import type { EventProcessingProvenance } from '../services/event-provenance';
 
 export interface RegistryEventInput {
   eventId: string;
@@ -14,4 +15,6 @@ export interface RegistryEventInput {
   txMetadata?: TransactionMetadata;
   /** Optional raw payload to preserve verbatim on the stored event. */
   rawPayload?: RawEventPayload;
+  /** Optional provenance associated with a successfully normalized event. */
+  provenance?: EventProcessingProvenance;
 }

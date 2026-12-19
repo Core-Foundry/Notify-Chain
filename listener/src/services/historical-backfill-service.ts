@@ -12,6 +12,7 @@ import {
 import { generateRequestId } from '../utils/request-id';
 import { deriveTransactionMetadata } from './transaction-metadata-resolver';
 import logger from '../utils/logger';
+import { createEventProcessingProvenance } from './event-provenance';
 
 export interface BackfillProgress {
   contractAddress: string;
@@ -48,6 +49,8 @@ export interface HistoricalBackfillServiceOptions {
   ) => Promise<StellarSDK.rpc.Api.GetEventsResponse>;
   /** Override the network tip fetch (for tests that don't want a live RPC call). */
   getNetworkTipLedger?: (server: StellarSDK.rpc.Server) => Promise<number | null>;
+  /** Human-readable network name used for processing provenance. */
+  network?: string;
 }
 
 const DEFAULT_PAGE_SIZE = 200;
@@ -75,6 +78,7 @@ export class HistoricalBackfillService {
   private readonly deduplicationService: EventDeduplicationService;
   private readonly discordService: DiscordNotificationService | null;
   private readonly server: StellarSDK.rpc.Server;
+  private readonly network: string;
 
   // Injectable collaborators (default to real implementations)
   private readonly _fetchPage: (
@@ -103,6 +107,7 @@ export class HistoricalBackfillService {
     this.deduplicationService = deduplicationService;
     this.discordService = discordService;
     this.server = new StellarSDK.rpc.Server(rpcUrl);
+    this.network = options.network ?? 'unknown';
 
     this._fetchPage = options.fetchPage ?? defaultFetchPage;
     this._getNetworkTipLedger = options.getNetworkTipLedger ?? defaultGetNetworkTipLedger;
@@ -371,6 +376,21 @@ export class HistoricalBackfillService {
     //    used by the live subscriber is intentionally skipped here: a bulk
     //    backfill must not issue an extra RPC call per recovered event.
     const txMetadata = deriveTransactionMetadata(event);
+    const provenance = createEventProcessingProvenance(
+      {
+        network: this.network,
+        contract: contractAddress,
+        ledger: event.ledger,
+        ingestionPath: 'backfill',
+      },
+      [
+        'backfill-retrieval',
+        'payload-validation',
+        'event-normalization',
+        'transaction-enrichment',
+        'registry-storage',
+      ],
+    );
     eventRegistry.addFromInput({
       eventId: event.id,
       contractAddress,
@@ -381,6 +401,7 @@ export class HistoricalBackfillService {
       value: event.value,
       txHash: event.txHash,
       txMetadata,
+      provenance: provenance ?? undefined,
     });
 
     // 5. Discord notification (optional, honour user preferences).

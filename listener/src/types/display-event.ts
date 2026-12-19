@@ -1,4 +1,5 @@
 import { RawEventPayload, TransactionMetadata } from './transaction-metadata';
+import type { EventProcessingProvenance } from '../services/event-provenance';
 
 export interface DisplayEvent {
   eventId: string;
@@ -14,4 +15,6 @@ export interface DisplayEvent {
   txMetadata?: TransactionMetadata;
   /** The decoded event payload exactly as ingested, preserved unmodified. */
   rawPayload?: RawEventPayload;
+  /** Processing origin and transformation stages; never mutates rawPayload. */
+  provenance?: EventProcessingProvenance;
 }
