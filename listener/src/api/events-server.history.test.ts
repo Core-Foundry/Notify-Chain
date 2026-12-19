@@ -117,7 +117,11 @@ describe('GET /api/events/history', () => {
 
       await get(server, '/api/events/history?fromLedger=500&toLedger=600');
 
-      expect(mockRegistry.getEventsByLedgerRange).toHaveBeenCalledWith(500, 600);
+      expect(mockRegistry.getEventsByLedgerRange).toHaveBeenCalledWith(
+        500,
+        600,
+        { sortBy: 'receivedAt', sortOrder: 'desc' },
+      );
     });
 
     it('returns the events provided by the registry', async () => {
