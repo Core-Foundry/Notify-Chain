@@ -119,6 +119,14 @@ pub enum Error {
     NotInitialized = 46,
     /// Triggered when `initialize_admin` is called more than once.
     AlreadyInitialized = 47,
+    /// Triggered when a configured membership capacity is zero or above
+    /// `MAX_MEMBER_COUNT`.
+    InvalidMemberCapacity = 49,
+    /// Triggered when a membership change would exceed the group's configured
+    /// capacity, or a new capacity is below the current member count.
+    MemberCapacityExceeded = 50,
+    /// Triggered when a subscription plan reference is unknown or malformed.
+    InvalidPlanReference = 51,
 }
 
 /// Stable numeric code transmitted to off-chain callers on failure.
@@ -153,6 +161,9 @@ pub fn from_code(code: u32) -> Option<Error> {
         20 => Some(Error::InsufficientContractBalance),
         21 => Some(Error::NameTooLong),
         22 => Some(Error::TooManyMembers),
+        49 => Some(Error::InvalidMemberCapacity),
+        50 => Some(Error::MemberCapacityExceeded),
+        51 => Some(Error::InvalidPlanReference),
         23 => Some(Error::NotificationExpired),
         24 => Some(Error::InvalidExpirationDuration),
         25 => Some(Error::NotificationNotExpired),

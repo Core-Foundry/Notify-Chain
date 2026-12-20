@@ -365,6 +365,8 @@ pub fn add_group_member(
     if details.members.len() >= MAX_MEMBER_COUNT {
         return Err(Error::TooManyMembers);
     }
+    // Per-group configured capacity (defaults to MAX_MEMBER_COUNT).
+    crate::group_config_logic::check_capacity(&env, &id, details.members.len() + 1)?;
 
     // Add new member (embedded in AutoShareDetails — no separate GroupMembers key)
     details.members.push_back(GroupMember {
@@ -377,6 +379,11 @@ pub fn add_group_member(
 
     // Save updated details (members embedded in details — no separate GroupMembers key)
     env.storage().persistent().set(&key, &details);
+    crate::group_config_logic::record_operation(
+        &env,
+        &id,
+        soroban_sdk::Symbol::new(&env, "add_member"),
+    );
 
     Ok(())
 }
@@ -866,6 +873,10 @@ fn publish_authorization_failure(env: &Env, caller: &Address, action: &str) {
         action: String::from_str(env, action),
     }
     .publish(env);
+}
+
+pub(crate) fn require_admin_pub(env: &Env, caller: &Address) -> Result<(), Error> {
+    require_admin(env, caller)
 }
 
 fn require_admin(env: &Env, caller: &Address) -> Result<(), Error> {
@@ -1467,6 +1478,8 @@ pub fn update_members(
         return Err(Error::InvalidTotalPercentage);
     }
 
+    crate::group_config_logic::check_capacity(&env, &id, new_members.len())?;
+
     // Update members in details (single write – no separate GroupMembers key)
     details.members = new_members.clone();
     env.storage().persistent().set(&key, &details);
@@ -1478,6 +1491,11 @@ pub fn update_members(
         id: id.clone(),
     }
     .publish(&env);
+    crate::group_config_logic::record_operation(
+        &env,
+        &id,
+        soroban_sdk::Symbol::new(&env, "update_members"),
+    );
     Ok(())
 }
 
@@ -2943,6 +2961,10 @@ pub fn get_notification_limits(env: Env) -> NotificationLimits {
 const MIN_SUPPORTED_SCHEMA_VERSION: u32 = 1;
 /// The maximum (current) schema version this contract supports.
 const MAX_SUPPORTED_SCHEMA_VERSION: u32 = 1;
+
+/// State schema version implemented by this contract build (compile-time,
+/// independent of whether `set_schema_version` has been called).
+pub const CURRENT_STATE_SCHEMA_VERSION: u32 = MAX_SUPPORTED_SCHEMA_VERSION;
 
 /// Sets the on-chain notification schema version. Only the admin can call this.
 ///

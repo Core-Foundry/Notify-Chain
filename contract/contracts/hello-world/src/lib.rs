@@ -28,6 +28,7 @@ pub mod interfaces {
 
 // 2. Declare the main logic files where the functions are implemented
 mod autoshare_logic;
+mod group_config_logic;
 mod channel_logic;
 mod preferences_logic;
 mod reputation_logic;
@@ -205,6 +206,64 @@ impl AutoShareContract {
         percentage: u32,
     ) -> Result<(), base::errors::Error> {
         autoshare_logic::add_group_member(env, id, caller, address, percentage)
+    }
+
+    // ---- Group configuration (#1341, #1342, #1343) ----
+
+    /// Sets the group's membership capacity (creator only; 1..=50).
+    pub fn set_member_capacity(
+        env: Env,
+        id: BytesN<32>,
+        caller: Address,
+        capacity: u32,
+    ) -> Result<(), base::errors::Error> {
+        group_config_logic::set_member_capacity(env, id, caller, capacity)
+    }
+
+    /// Effective membership capacity (50 unless configured).
+    pub fn get_member_capacity(env: Env, id: BytesN<32>) -> u32 {
+        group_config_logic::get_member_capacity(env, id)
+    }
+
+    /// Registers a subscription plan with a metadata reference (admin only).
+    pub fn register_plan(
+        env: Env,
+        admin: Address,
+        plan_id: u32,
+        name: String,
+        metadata_ref: String,
+    ) -> Result<(), base::errors::Error> {
+        group_config_logic::register_plan(env, admin, plan_id, name, metadata_ref)
+    }
+
+    /// Plan metadata, if registered.
+    pub fn get_plan(env: Env, plan_id: u32) -> Option<group_config_logic::SubscriptionPlan> {
+        group_config_logic::get_plan(env, plan_id)
+    }
+
+    /// Associates a registered plan with a group's subscription (creator only).
+    pub fn set_group_plan(
+        env: Env,
+        id: BytesN<32>,
+        caller: Address,
+        plan_id: u32,
+    ) -> Result<(), base::errors::Error> {
+        group_config_logic::set_group_plan(env, id, caller, plan_id)
+    }
+
+    /// Plan id retained on the group's subscription record.
+    pub fn get_group_plan(env: Env, id: BytesN<32>) -> Option<u32> {
+        group_config_logic::get_group_plan(env, id)
+    }
+
+    /// Last operation sequence number issued for the group (0 if none).
+    pub fn get_operation_sequence(env: Env, id: BytesN<32>) -> u64 {
+        group_config_logic::get_operation_sequence(env, id)
+    }
+
+    /// State schema version implemented by this contract build.
+    pub fn get_current_schema_version(_env: Env) -> u32 {
+        autoshare_logic::CURRENT_STATE_SCHEMA_VERSION
     }
 
     /// Deactivates a channel (group). Callable by the creator or the contract
@@ -1329,6 +1388,7 @@ mod tests {
     mod revocation_test;
     mod event_schema_version_test;
     mod schema_version_test;
+    mod group_config_test;
     mod state_snapshot_test;
     mod storage_optimization_test;
     mod storage_lifecycle_test;
