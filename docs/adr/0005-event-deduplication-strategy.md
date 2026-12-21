@@ -50,7 +50,7 @@ Store the raw `eventId` string for every event seen, and reject on membership.
 
 ### Option B — Bounded fingerprint cache with a time window (chosen)
 
-Hash `contractAddress:eventId` with SHA-256 into a fixed-width fingerprint, and keep fingerprints in a cache bounded by both a maximum entry count and a time window. Entries older than the window expire; when the cache is full, the oldest entry is evicted.
+Hash an event identity selected by an explicit deduplication scope with SHA-256 into a fixed-width fingerprint, and keep fingerprints in a cache bounded by both a maximum entry count and a time window. Entries older than the window expire; when the cache is full, the oldest entry is evicted. The default scope preserves the legacy `contractAddress:eventId` input and prepends the network when one is supplied.
 
 **Pros:**
 - Namespacing by contract address eliminates the cross-contract collision in Option A.
@@ -88,7 +88,7 @@ Use the existing SQLite persistence layer ([ADR-0003](0003-sqlite-for-local-pers
 
 The duplicates the listener actually produces are overwhelmingly *near-term*: overlapping poll windows and immediate retries, all landing within seconds of each other. A time-windowed cache catches essentially all of them at O(1) cost with a hard memory ceiling. Option C's durability guarantee addresses the rarer restart case but pays a disk read on every event in the hot path and defers rather than solves the growth problem. Option A's cross-contract collision risk is disqualifying: silently dropping a legitimate notification is worse than occasionally sending a duplicate.
 
-Defaults are a **10,000-entry** cache over a **60-second** window, both configurable via `NotificationDeduplicatorOptions`.
+Defaults are a **10,000-entry** cache over a **60-second** window, both configurable via `NotificationDeduplicatorOptions`. Fingerprint scopes are independently configurable through `generateFingerprint` and `EventDeduplicationService` options. Supported scopes and their identity rules are documented in [REORG-DEDUPLICATION-MONITORING.md](../../REORG-DEDUPLICATION-MONITORING.md).
 
 ---
 
