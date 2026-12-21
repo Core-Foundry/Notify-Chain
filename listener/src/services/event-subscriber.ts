@@ -17,6 +17,10 @@ import { EventProcessingQueue } from './event-processing-queue';
 import { NotificationExpirationService } from './notification-expiration';
 import { pollingMetrics } from './polling-metrics';
 import { RpcRateLimiter } from './rpc-rate-limiter';
+import {
+  detectRpcThrottle,
+  rpcThrottleController,
+} from './rpc-throttle-controller';
 import { normalizeSorobanEvent } from './event-normalization';
 import { provenanceDiagnostic, validateEventProvenance } from './event-provenance';
 import { EventQuarantineController } from './event-quarantine';
@@ -88,6 +92,25 @@ export class EventSubscriber {
     // Initialize RPC rate limiter if configured
     if (config.rpcRateLimit) {
       this.rpcRateLimiter = new RpcRateLimiter(config.rpcRateLimit);
+
+      // Adaptive provider-throttle handling (#1255): reactive counterpart to
+      // the proactive token bucket above. The shared singleton is configured
+      // here (the subscriber owns polling configuration) and read by the
+      // indexing-health endpoint.
+      rpcThrottleController.configure({
+        enabled: config.rpcRateLimit.adaptivePolling !== false,
+        basePollIntervalMs: config.pollIntervalMs,
+        maxPollIntervalMs: config.rpcRateLimit.maxPollIntervalMs,
+        maxRetryAfterMs: config.rpcRateLimit.maxRetryAfterMs,
+        backoff: config.rpcRateLimit.backoff,
+      });
+      rpcThrottleController.reset();
+    } else {
+      // Still honour adaptive throttling defaults when only the rate-limit
+      // config block is absent; the base interval must track configuration.
+      rpcThrottleController.configure({
+        basePollIntervalMs: config.pollIntervalMs,
+      });
     }
 
     // Initialize expiration service if configured
@@ -202,22 +225,40 @@ export class EventSubscriber {
       const pollStart = Date.now();
 
       try {
+        // Provider throttle pause (#1255): waits out any Retry-After or
+        // exponential backoff recorded after a previous rate-limit response
+        // before issuing the next request.
+        await rpcThrottleController.waitIfNeeded({ requestId });
+
         await this.checkForEvents(requestId);
         this.reconnectAttempts = 0;
         this.lastSuccessfulPollAt = Date.now();
 
         const durationMs = Date.now() - pollStart;
         pollingMetrics.record(durationMs, true);
+        rpcThrottleController.recordSuccess();
 
         logger.info('Poll cycle complete', {
           requestId,
           durationMs,
         });
 
-        await this.delay(this.config.pollIntervalMs);
+        // Adaptive poll delay: the configured interval while healthy, a
+        // widened interval while recovering from provider throttling (#1255).
+        await this.delay(rpcThrottleController.nextPollDelayMs());
       } catch (error) {
         const durationMs = Date.now() - pollStart;
         pollingMetrics.record(durationMs, false);
+
+        // A provider rate-limit response is an expected transient condition,
+        // not an outage: record the throttle (which imposes a Retry-After /
+        // backoff pause and widens the poll interval) and keep the loop
+        // running without burning a reconnection attempt (#1255).
+        const throttle = detectRpcThrottle(error);
+        if (throttle.throttled && rpcThrottleController.isEnabled()) {
+          rpcThrottleController.recordThrottle(throttle, { requestId });
+          continue;
+        }
 
         logger.error('Error polling for events', {
           requestId,

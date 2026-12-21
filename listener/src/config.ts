@@ -33,6 +33,7 @@ import {
   DEFAULT_RETRYABLE_FAILURE_TYPES,
   parseRetryableFailureTypes,
 } from './services/retry-policy';
+import { resolveRetryBackoffConfig } from './utils/retry-backoff-config';
 import type { CircuitBreakerConfig } from './services/circuit-breaker';
 import {
   SUPPORTED_LOG_FORMATS,
@@ -450,6 +451,11 @@ function loadBackfillConfig(): BackfillConfig {
  * resource consumption.
  *
  * Default: enabled, 10 requests per second, burst of 20, 1s throttle delay.
+ *
+ * Adaptive provider-throttle handling (#1255) is configured alongside the
+ * token bucket: RPC_RATE_LIMIT_ADAPTIVE (on unless "false"), a jittered
+ * exponential backoff schedule for throttle pauses, a Retry-After honour
+ * ceiling, and a ceiling for the adaptive poll interval.
  */
 function loadRpcRateLimitConfig(): RpcRateLimitConfig {
   return {
@@ -457,6 +463,15 @@ function loadRpcRateLimitConfig(): RpcRateLimitConfig {
     maxRequestsPerSecond: parseIntegerEnv('RPC_RATE_LIMIT_MAX_REQUESTS_PER_SECOND', '10'),
     burstSize: parseIntegerEnv('RPC_RATE_LIMIT_BURST_SIZE', '20'),
     throttleDelayMs: parseIntegerEnv('RPC_RATE_LIMIT_THROTTLE_DELAY_MS', '1000'),
+    adaptivePolling: trimEnv('RPC_RATE_LIMIT_ADAPTIVE') !== 'false',
+    maxPollIntervalMs: parseIntegerEnv('RPC_RATE_LIMIT_MAX_POLL_INTERVAL_MS', '300000'),
+    maxRetryAfterMs: parseIntegerEnv('RPC_RATE_LIMIT_RETRY_AFTER_MAX_MS', '60000'),
+    backoff: {
+      initialDelayMs: parseIntegerEnv('RPC_RATE_LIMIT_BACKOFF_INITIAL_MS', '1000'),
+      multiplier: parseIntegerEnv('RPC_RATE_LIMIT_BACKOFF_MULTIPLIER', '2'),
+      maxDelayMs: parseIntegerEnv('RPC_RATE_LIMIT_BACKOFF_MAX_MS', '60000'),
+      jitter: trimEnv('RPC_RATE_LIMIT_JITTER') !== 'false',
+    },
   };
 }
 
@@ -1068,6 +1083,39 @@ export function validateConfig(config: Config): void {
         `RPC_RATE_LIMIT_THROTTLE_DELAY_MS must be >= 0 ` +
           `(received: ${config.rpcRateLimit.throttleDelayMs}).`,
       );
+    }
+
+    // ── Adaptive provider throttling (#1255) ──────────────────────────────
+    if (config.rpcRateLimit.adaptivePolling === false && config.rpcRateLimit.backoff) {
+      errors.push(
+        'RPC_RATE_LIMIT_ADAPTIVE cannot be false while RPC_RATE_LIMIT_BACKOFF_* variables are set; ' +
+          'remove the backoff overrides or re-enable adaptive throttling.',
+      );
+    }
+    if (
+      config.rpcRateLimit.maxRetryAfterMs !== undefined &&
+      config.rpcRateLimit.maxRetryAfterMs < 0
+    ) {
+      errors.push(
+        `RPC_RATE_LIMIT_RETRY_AFTER_MAX_MS must be >= 0 ` +
+          `(received: ${config.rpcRateLimit.maxRetryAfterMs}).`,
+      );
+    }
+    if (
+      config.rpcRateLimit.maxPollIntervalMs !== undefined &&
+      config.rpcRateLimit.maxPollIntervalMs < config.pollIntervalMs
+    ) {
+      errors.push(
+        `RPC_RATE_LIMIT_MAX_POLL_INTERVAL_MS must be >= POLL_INTERVAL_MS ` +
+          `(${config.pollIntervalMs}); received ${config.rpcRateLimit.maxPollIntervalMs}.`,
+      );
+    }
+    if (config.rpcRateLimit.backoff) {
+      try {
+        resolveRetryBackoffConfig(config.rpcRateLimit.backoff);
+      } catch (err) {
+        errors.push(`RPC_RATE_LIMIT_BACKOFF_* invalid: ${(err as Error).message}`);
+      }
     }
   }
 
