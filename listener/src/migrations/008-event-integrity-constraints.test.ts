@@ -53,7 +53,7 @@ async function insertEvent(db: sqlite3.Database, eventId: string, contract = 'CA
   );
 }
 
-describe('migration 008: event integrity constraints (#1121)', () => {
+describe('migration 009: event integrity constraints (#1121)', () => {
   let db: sqlite3.Database;
   let runner: MigrationRunner;
 
@@ -89,7 +89,7 @@ describe('migration 008: event integrity constraints (#1121)', () => {
     expect(
       await all(db, "SELECT name FROM sqlite_master WHERE name = 'event_processing_timings'"),
     ).toHaveLength(0);
-    expect(await all(db, "SELECT id FROM migrations WHERE id = '008'")).toHaveLength(0);
+      expect(await all(db, "SELECT id FROM migrations WHERE id = '009'")).toHaveLength(0);
   });
 
   it('enforces the timings foreign key and one timing row per event', async () => {
@@ -112,6 +112,43 @@ describe('migration 008: event integrity constraints (#1121)', () => {
 
     await run(db, 'DELETE FROM processed_events WHERE id = 1');
     expect(await all(db, 'SELECT id FROM event_processing_timings')).toHaveLength(0);
+  });
+
+  it('backfills legacy network and allows identical event IDs on separate networks', async () => {
+    await insertEvent(db, 'shared-id');
+    await run(
+      db,
+      'CREATE UNIQUE INDEX ux_processed_events_contract_event ON processed_events(contract_address, event_id)',
+    );
+    await runner.applyMigration(migration);
+
+    expect(await all(db, "SELECT name FROM sqlite_master WHERE name = 'ux_processed_events_contract_event'")).toHaveLength(0);
+    expect(
+      await all(db, "SELECT name FROM sqlite_master WHERE name = 'ux_processed_events_network_contract_event'"),
+    ).toHaveLength(1);
+
+    const legacy = await all<{ network: string }>(
+      db,
+      "SELECT network FROM processed_events WHERE event_id = 'shared-id'",
+    );
+    expect(legacy[0].network).toBe('unknown');
+
+    await run(
+      db,
+      "UPDATE processed_events SET network = 'testnet', fingerprint = 'testnet-fp' WHERE event_id = 'shared-id'",
+    );
+    await run(
+      db,
+      `INSERT INTO processed_events (event_id, contract_address, network, fingerprint, ledger_number, event_type)
+       VALUES ('shared-id', 'CA', 'mainnet', 'mainnet-fp', 1, 'contract')`,
+    );
+    await expect(
+      run(
+        db,
+        `INSERT INTO processed_events (event_id, contract_address, network, fingerprint, ledger_number, event_type)
+         VALUES ('shared-id', 'CA', 'testnet', 'duplicate-fp', 1, 'contract')`,
+      ),
+    ).rejects.toThrow(/UNIQUE constraint failed/);
   });
 
   it('enforces idempotency key uniqueness per scope', async () => {

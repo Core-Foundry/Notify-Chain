@@ -177,6 +177,23 @@ Sample validation failure:
 | 400 | `Invalid body: expected { categories: { [key]: boolean } }` | `categories` is missing or not an object. | Send category flags as booleans. |
 | 400 | `Invalid JSON` | Body is malformed JSON. | Send valid JSON. |
 
+## Contract Registry
+
+### `/api/contracts` and `/api/contracts/:address`
+
+| Status | Error | Cause | Resolution |
+|--------|-------|-------|------------|
+| 400 | `Request body must be valid JSON.` | Registration body is malformed JSON. | Send a valid JSON object. |
+| 400 | `Validation failed` with `details` | `address` is not a 56-character Stellar contract address, or `events` is missing/empty/non-string array. | Correct the flagged fields; use `*` to monitor all events. |
+| 400 | `Invalid contract address` | Path address is not a valid Stellar contract address. | Use the full 56-character contract ID. |
+| 401 | `Unauthorized: missing/invalid API key` | No or bad `X-API-Key` when keys are configured. | Supply a valid key. |
+| 403 | `INVALID_PERMISSIONS` | Credential lacks `notifications:read` (GET) or `notifications:write` (POST). | Use a credential with the required scope. |
+| 404 | `Contract configuration not found` | Address is not registered. | Register it first via `POST /api/contracts`. |
+| 405 | `Method … not allowed` | Unsupported HTTP method on the resource. | Use `GET`/`POST` on `/api/contracts`, `GET` on `/api/contracts/:address`. |
+| 409 | `Contract … is already registered for monitoring` | Duplicate registration; `details.existing` carries the current registration. | Retrieve the existing entry instead of re-registering. |
+| 415 | `Unsupported Content-Type` | Registration request did not send `application/json`. | Set `Content-Type: application/json`. |
+| 503 | `Contract subscription registry is not configured` | Registry was not wired into the server. | Start the listener via its normal entrypoint. |
+
 ## History, Search, Archive, Analytics, and Metrics
 
 | Endpoint Area | Status | Error | Cause | Resolution |

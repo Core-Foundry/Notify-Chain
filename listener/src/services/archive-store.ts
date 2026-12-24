@@ -211,4 +211,28 @@ export class ArchiveStore {
     );
     return row ? mapRow(row) : null;
   }
+
+  /**
+   * Fetch the most recently archived event-linked record by event identity
+   * (#1319). When `contractAddress` is supplied the row's own address must
+   * match, so one event id can never resolve another contract's record.
+   * The `event_id` partial index backs this lookup.
+   */
+  async getByEventId(
+    eventId: string,
+    contractAddress?: string,
+  ): Promise<ArchivedNotification | null> {
+    const where =
+      contractAddress !== undefined
+        ? 'WHERE event_id = ? AND contract_address = ?'
+        : 'WHERE event_id = ?';
+    const params =
+      contractAddress !== undefined ? [eventId, contractAddress] : [eventId];
+    const row = await this.db.get<ArchiveRow>(
+      `SELECT * FROM notification_archive ${where}
+       ORDER BY archived_at DESC LIMIT 1`,
+      params,
+    );
+    return row ? mapRow(row) : null;
+  }
 }

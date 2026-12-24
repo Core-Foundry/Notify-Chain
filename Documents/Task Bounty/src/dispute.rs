@@ -1,7 +1,39 @@
 use crate::events;
 use crate::storage;
-use crate::types::{Dispute, DisputeStatus, Error, SubmissionStatus, TaskStatus};
+use crate::types::{
+    Dispute, DisputeEvidenceReference, DisputeStatus, Error, SubmissionStatus, TaskStatus,
+};
 use soroban_sdk::{panic_with_error, Address, Env, String};
+
+const MAX_EVIDENCE_REFERENCE_LENGTH: u32 = 2048;
+
+fn is_supported_evidence_reference(reference: &String) -> bool {
+    let length = reference.len();
+    if length == 0 || length > MAX_EVIDENCE_REFERENCE_LENGTH {
+        return false;
+    }
+
+    let mut bytes = [0u8; MAX_EVIDENCE_REFERENCE_LENGTH as usize];
+    reference.copy_into_slice(&mut bytes[..length as usize]);
+    let bytes = &bytes[..length as usize];
+
+    let prefix_length = if bytes.starts_with(b"https://") {
+        8
+    } else if bytes.starts_with(b"ipfs://") {
+        7
+    } else {
+        return false;
+    };
+
+    if length as usize <= prefix_length
+        || matches!(bytes[prefix_length], b'/' | b'?' | b'#')
+        || bytes.iter().any(|byte| *byte <= 0x20 || *byte == 0x7f)
+    {
+        return false;
+    }
+
+    true
+}
 
 /// Raise a dispute for a submission. Either the task poster or the submission
 /// contributor may raise a dispute. A configurable resolution deadline is
@@ -119,6 +151,50 @@ pub fn resolve_dispute(
     );
 }
 
+/// Register an external evidence reference for an open dispute.
+/// Only the task poster or submission contributor may register evidence.
+pub fn register_evidence_reference(
+    env: &Env,
+    dispute_id: u64,
+    submitter: Address,
+    reference: String,
+) {
+    if !storage::dispute_exists(env, dispute_id) {
+        panic_with_error!(env, Error::DisputeNotFound);
+    }
+
+    let mut dispute = storage::get_dispute(env, dispute_id);
+    if dispute.status != DisputeStatus::Open {
+        panic_with_error!(env, Error::InvalidDisputeStatus);
+    }
+
+    let task = storage::get_task(env, dispute.task_id);
+    let submission = storage::get_submission(env, dispute.submission_id);
+    if submitter != task.poster && submitter != submission.contributor {
+        panic_with_error!(env, Error::Unauthorized);
+    }
+
+    if !is_supported_evidence_reference(&reference) {
+        panic_with_error!(env, Error::InvalidEvidenceReference);
+    }
+
+    let submitted_at = env.ledger().timestamp();
+    let evidence_reference = DisputeEvidenceReference {
+        dispute_id,
+        submitted_by: submitter.clone(),
+        reference: reference.clone(),
+        submitted_at,
+    };
+    storage::add_dispute_evidence_reference(env, &evidence_reference);
+    events::emit_dispute_evidence_registered(
+        env,
+        dispute_id,
+        &submitter,
+        &reference,
+        submitted_at,
+    );
+}
+
 /// Escalate a dispute whose resolution deadline has passed without resolution.
 /// Anyone may trigger escalation once the deadline has elapsed — this is an
 /// administrative signal that the dispute needs elevated attention.
@@ -165,6 +241,17 @@ pub fn get_dispute(env: &Env, dispute_id: u64) -> Dispute {
         panic_with_error!(env, Error::DisputeNotFound);
     }
     storage::get_dispute(env, dispute_id)
+}
+
+/// Return the evidence references associated with an existing dispute.
+pub fn get_evidence_references(
+    env: &Env,
+    dispute_id: u64,
+) -> soroban_sdk::Vec<DisputeEvidenceReference> {
+    if !storage::dispute_exists(env, dispute_id) {
+        panic_with_error!(env, Error::DisputeNotFound);
+    }
+    storage::get_dispute_evidence_references(env, dispute_id)
 }
 
 /// Returns true if the resolution deadline for the given dispute has elapsed.

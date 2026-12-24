@@ -14,11 +14,11 @@ pub mod base {
     pub mod constants;
     pub mod errors;
     pub mod events;
+    pub mod idempotency;
     pub mod metadata_validation;
+    pub mod nonce;
     pub mod preferences;
     pub mod reputation;
-    pub mod idempotency;
-    pub mod nonce;
     pub mod types;
 }
 
@@ -28,12 +28,15 @@ pub mod interfaces {
 
 // 2. Declare the main logic files where the functions are implemented
 mod autoshare_logic;
+mod group_config_logic;
 mod channel_logic;
+mod idempotency_logic;
+mod invitation_logic;
+mod nonce_logic;
 mod preferences_logic;
 mod reputation_logic;
+mod submission_logic;
 mod template_registry_logic;
-mod idempotency_logic;
-mod nonce_logic;
 
 #[cfg(test)]
 pub mod mock_token;
@@ -78,7 +81,7 @@ impl AutoShareContract {
     ///
     /// Pass the SHA-256 hash of the network passphrase (the value returned by
     /// `env.ledger().network_id()` on the target network).  Returns
-    /// `NetworkMismatch` if `expected_network_id` does not match the live
+    /// `InvalidInput` if `expected_network_id` does not match the live
     /// ledger value, preventing mis-deployment across networks.
     /// Emits `NetworkConfigInitialized` on success.
     pub fn initialize_with_network(
@@ -175,9 +178,37 @@ impl AutoShareContract {
         autoshare_logic::get_all_groups(env)
     }
 
-    /// Retrieves all AutoShare groups created by a specific address.
+    /// Retrieves all AutoShare groups currently administered by a specific address.
     pub fn get_groups_by_creator(env: Env, creator: Address) -> Vec<base::types::AutoShareDetails> {
         autoshare_logic::get_groups_by_creator(env, creator)
+    }
+
+    /// Returns the nominated administrator for a group, if a transfer is pending.
+    pub fn get_pending_group_admin(
+        env: Env,
+        id: BytesN<32>,
+    ) -> Result<Option<Address>, base::errors::Error> {
+        autoshare_logic::get_pending_group_admin(env, id)
+    }
+
+    /// Nominates a new group administrator. The current administrator retains
+    /// control until the nominee accepts.
+    pub fn initiate_group_admin_transfer(
+        env: Env,
+        id: BytesN<32>,
+        current_admin: Address,
+        new_admin: Address,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::initiate_group_admin_transfer(env, id, current_admin, new_admin)
+    }
+
+    /// Accepts a group-administrator transfer previously initiated for `id`.
+    pub fn accept_group_admin_transfer(
+        env: Env,
+        id: BytesN<32>,
+        new_admin: Address,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::accept_group_admin_transfer(env, id, new_admin)
     }
 
     /// Checks if an address is a member of a specific group.
@@ -205,6 +236,64 @@ impl AutoShareContract {
         percentage: u32,
     ) -> Result<(), base::errors::Error> {
         autoshare_logic::add_group_member(env, id, caller, address, percentage)
+    }
+
+    // ---- Group configuration (#1341, #1342, #1343) ----
+
+    /// Sets the group's membership capacity (creator only; 1..=50).
+    pub fn set_member_capacity(
+        env: Env,
+        id: BytesN<32>,
+        caller: Address,
+        capacity: u32,
+    ) -> Result<(), base::errors::Error> {
+        group_config_logic::set_member_capacity(env, id, caller, capacity)
+    }
+
+    /// Effective membership capacity (50 unless configured).
+    pub fn get_member_capacity(env: Env, id: BytesN<32>) -> u32 {
+        group_config_logic::get_member_capacity(env, id)
+    }
+
+    /// Registers a subscription plan with a metadata reference (admin only).
+    pub fn register_plan(
+        env: Env,
+        admin: Address,
+        plan_id: u32,
+        name: String,
+        metadata_ref: String,
+    ) -> Result<(), base::errors::Error> {
+        group_config_logic::register_plan(env, admin, plan_id, name, metadata_ref)
+    }
+
+    /// Plan metadata, if registered.
+    pub fn get_plan(env: Env, plan_id: u32) -> Option<group_config_logic::SubscriptionPlan> {
+        group_config_logic::get_plan(env, plan_id)
+    }
+
+    /// Associates a registered plan with a group's subscription (creator only).
+    pub fn set_group_plan(
+        env: Env,
+        id: BytesN<32>,
+        caller: Address,
+        plan_id: u32,
+    ) -> Result<(), base::errors::Error> {
+        group_config_logic::set_group_plan(env, id, caller, plan_id)
+    }
+
+    /// Plan id retained on the group's subscription record.
+    pub fn get_group_plan(env: Env, id: BytesN<32>) -> Option<u32> {
+        group_config_logic::get_group_plan(env, id)
+    }
+
+    /// Last operation sequence number issued for the group (0 if none).
+    pub fn get_operation_sequence(env: Env, id: BytesN<32>) -> u64 {
+        group_config_logic::get_operation_sequence(env, id)
+    }
+
+    /// State schema version implemented by this contract build.
+    pub fn get_current_schema_version(_env: Env) -> u32 {
+        autoshare_logic::CURRENT_STATE_SCHEMA_VERSION
     }
 
     /// Deactivates a channel (group). Callable by the creator or the contract
@@ -354,6 +443,33 @@ impl AutoShareContract {
     /// track the full subscription lifecycle.
     pub fn cancel_subscription(env: Env, id: BytesN<32>, subscriber: Address) {
         autoshare_logic::cancel_subscription(env, id, subscriber).unwrap();
+    }
+
+    /// Temporarily pauses a group's subscription without cancelling it.
+    ///
+    /// The `subscriber` must be the group's creator or a current member.
+    /// Remaining prepaid usages are kept but cannot be consumed while paused,
+    /// and `is_subscribed` reports `false`. Emits `SubscriptionPaused`.
+    pub fn pause_subscription(
+        env: Env,
+        id: BytesN<32>,
+        subscriber: Address,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::pause_subscription(env, id, subscriber)
+    }
+
+    /// Resumes a paused subscription. Emits `SubscriptionResumed`.
+    pub fn resume_subscription(
+        env: Env,
+        id: BytesN<32>,
+        subscriber: Address,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::resume_subscription(env, id, subscriber)
+    }
+
+    /// Returns whether the group's subscription is currently paused.
+    pub fn is_subscription_paused(env: Env, id: BytesN<32>) -> bool {
+        autoshare_logic::is_subscription_paused(env, id)
     }
 
     // ============================================================================
@@ -685,7 +801,81 @@ impl AutoShareContract {
         new_deadline: u64,
     ) -> Result<(), base::errors::Error> {
         autoshare_logic::extend_task_deadline(env, notification_id, caller, new_deadline)
-    }    // ============================================================================
+    }
+
+    // ============================================================================
+    // Task Metadata Updates
+    // ============================================================================
+
+    /// Updates a bounty task's mutable descriptive metadata (description and
+    /// supporting custom fields).
+    ///
+    /// Only the task owner may call this. Immutable task properties — id,
+    /// creator, priority, deadlines and lifecycle state — are never altered.
+    /// Emits a `TaskMetadataUpdated` event on success.
+    pub fn update_task_metadata(
+        env: Env,
+        task_id: BytesN<32>,
+        caller: Address,
+        description: String,
+        custom_fields: soroban_sdk::Map<String, String>,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::update_task_metadata(env, task_id, caller, description, custom_fields)
+    }
+
+    /// Returns a bounty task's stored metadata, or a default empty record if
+    /// never updated.
+    pub fn get_task_metadata(
+        env: Env,
+        task_id: BytesN<32>,
+    ) -> Result<base::types::TaskMetadata, base::errors::Error> {
+        autoshare_logic::get_task_metadata(env, task_id)
+    }
+
+    // ============================================================================
+    // Submission Review Tracking
+    // ============================================================================
+
+    /// Creates a contributor submission against an open bounty task.
+    ///
+    /// The submitter must authenticate and the task must still be open. The
+    /// submission starts in `Pending` review status. Emits a
+    /// `SubmissionCreated` event on success.
+    pub fn create_submission(
+        env: Env,
+        submission_id: BytesN<32>,
+        task_id: BytesN<32>,
+        submitter: Address,
+    ) -> Result<(), base::errors::Error> {
+        submission_logic::create_submission(env, submission_id, task_id, submitter)
+    }
+
+    /// Returns the stored submission record for `submission_id`.
+    pub fn get_submission(
+        env: Env,
+        submission_id: BytesN<32>,
+    ) -> Result<base::types::SubmissionRecord, base::errors::Error> {
+        submission_logic::get_submission(env, submission_id)
+    }
+
+    /// Advances a submission's review status.
+    ///
+    /// Only the referenced task's owner may update review status, and only
+    /// permitted transitions are accepted (`Pending → UnderReview`,
+    /// `Pending → Rejected`, `UnderReview → Approved`, `UnderReview →
+    /// Rejected`); anything else fails with `InvalidReviewTransition`. Emits a
+    /// `SubmissionReviewStatusChanged` event carrying the previous and new
+    /// statuses.
+    pub fn update_submission_review_status(
+        env: Env,
+        submission_id: BytesN<32>,
+        caller: Address,
+        new_status: base::types::ReviewStatus,
+    ) -> Result<(), base::errors::Error> {
+        submission_logic::update_submission_review_status(env, submission_id, caller, new_status)
+    }
+
+    // ============================================================================
     // Notification Limits Configuration
     // ============================================================================
 
@@ -722,7 +912,7 @@ impl AutoShareContract {
     //
     // These paginated variants allow callers to read large collections safely.
     // `page_size` must not exceed `MAX_ENUMERATION_PAGE_SIZE` (100). Requests
-    // for larger pages are rejected with `Error::PageLimitExceeded`.
+    // for larger pages are rejected with `Error::PayloadExceedsMaxLength`.
     //
     // All results are deterministic: the same (offset, page_size) inputs
     // return the same records as long as the ledger state has not changed.
@@ -733,7 +923,7 @@ impl AutoShareContract {
     }
 
     /// Returns up to `page_size` AutoShare groups starting at `offset` (creation
-    /// order). Rejects requests where `page_size > 100` with `PageLimitExceeded`.
+    /// order). Rejects requests where `page_size > 100` with `PayloadExceedsMaxLength`.
     pub fn get_all_groups_paged(
         env: Env,
         offset: u32,
@@ -743,7 +933,7 @@ impl AutoShareContract {
     }
 
     /// Returns up to `page_size` audit records starting at `offset` (append
-    /// order). Rejects requests where `page_size > 100` with `PageLimitExceeded`.
+    /// order). Rejects requests where `page_size > 100` with `PayloadExceedsMaxLength`.
     pub fn get_audit_log_paged(
         env: Env,
         offset: u32,
@@ -753,7 +943,7 @@ impl AutoShareContract {
     }
 
     /// Returns up to `page_size` payment history records for `user` starting at
-    /// `offset`. Rejects requests where `page_size > 100` with `PageLimitExceeded`.
+    /// `offset`. Rejects requests where `page_size > 100` with `PayloadExceedsMaxLength`.
     pub fn get_user_payment_history_paged(
         env: Env,
         user: Address,
@@ -764,7 +954,7 @@ impl AutoShareContract {
     }
 
     /// Returns up to `page_size` payment history records for group `id` starting
-    /// at `offset`. Rejects requests where `page_size > 100` with `PageLimitExceeded`.
+    /// at `offset`. Rejects requests where `page_size > 100` with `PayloadExceedsMaxLength`.
     pub fn get_group_payment_history_paged(
         env: Env,
         id: BytesN<32>,
@@ -776,7 +966,7 @@ impl AutoShareContract {
 
     /// Returns up to `page_size` audit records for a specific notification
     /// starting at `offset`. Rejects requests where `page_size > 100` with
-    /// `PageLimitExceeded`.
+    /// `PayloadExceedsMaxLength`.
     pub fn get_notification_audit_paged(
         env: Env,
         notification_id: BytesN<32>,
@@ -790,6 +980,8 @@ impl AutoShareContract {
     // Network Configuration (Issue #1196)
     // ============================================================================
 
+    // The `get_network_id` view and `initialize_with_network` entry point are
+    // declared alongside the admin-management surface earlier in this impl.
     /// Stores the expected Stellar network passphrase for this deployment.
     ///
     /// Must be called by the admin. The passphrase is persisted so off-chain
@@ -810,8 +1002,8 @@ impl AutoShareContract {
 
     /// Returns the network passphrase stored for this deployment, or `None` if
     /// [`set_network_id`] has not been called.
-    pub fn get_network_id(env: Env) -> Option<String> {
-        autoshare_logic::get_network_id(env)
+    pub fn get_network_passphrase(env: Env) -> Option<String> {
+        autoshare_logic::get_network_passphrase(env)
     }
 
     /// Validates that `expected_passphrase` matches the stored network identifier.
@@ -851,8 +1043,9 @@ impl AutoShareContract {
     /// Get the complete reputation record for a sender.
     /// Includes successful deliveries, failed deliveries, and current score.
     pub fn get_sender_reputation(env: Env, sender: Address) -> base::reputation::SenderReputation {
-        reputation_logic::get_reputation(&env, &sender)
-            .unwrap_or_else(|_| base::reputation::SenderReputation::new(sender, base::clock::current_time(&env)))
+        reputation_logic::get_reputation(&env, &sender).unwrap_or_else(|_| {
+            base::reputation::SenderReputation::new(sender, base::clock::current_time(&env))
+        })
     }
 
     /// Get the reputation tier for a sender.
@@ -998,10 +1191,7 @@ impl AutoShareContract {
     }
 
     /// Returns channel metadata for an AutoShare group / channel.
-    pub fn get_channel_metadata(
-        env: Env,
-        channel_id: BytesN<32>,
-    ) -> base::types::ChannelMetadata {
+    pub fn get_channel_metadata(env: Env, channel_id: BytesN<32>) -> base::types::ChannelMetadata {
         autoshare_logic::get_channel_metadata(env, channel_id).unwrap()
     }
 
@@ -1125,12 +1315,7 @@ impl AutoShareContract {
         operation: base::nonce::NonceOperation,
         nonce: u64,
     ) -> Result<bool, base::errors::Error> {
-        let record = nonce_logic::require_valid_authorization(
-            &env,
-            &signer,
-            operation,
-            nonce,
-        );
+        let record = nonce_logic::require_valid_authorization(&env, &signer, operation, nonce);
         match record {
             Ok(_) => Ok(false),
             Err(base::errors::Error::NonceExpired) => Ok(true),
@@ -1284,6 +1469,143 @@ impl AutoShareContract {
     ) -> Result<base::channel::BatchSubscribeResult, base::errors::Error> {
         channel_logic::batch_subscribe(env, channel_ids, subscriber)
     }
+
+    // ============================================================================
+    // Task 1 — Contributor Deadline Extension Requests
+    // ============================================================================
+
+    /// Submits a deadline extension request for a task on behalf of a contributor.
+    ///
+    /// The caller must be the task creator. The task must be active and
+    /// `proposed_deadline` must be strictly later than the current deadline.
+    /// Emits `DeadlineExtensionRequested`.
+    pub fn request_deadline_extension(
+        env: Env,
+        task_id: BytesN<32>,
+        requester: Address,
+        proposed_deadline: u64,
+        reason: Option<String>,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::request_deadline_extension(
+            env, task_id, requester, proposed_deadline, reason,
+        )
+    }
+
+    /// Returns the extension request stored for `(task_id, requester)`.
+    pub fn get_extension_request(
+        env: Env,
+        task_id: BytesN<32>,
+        requester: Address,
+    ) -> Result<base::types::ExtensionRequest, base::errors::Error> {
+        autoshare_logic::get_extension_request(env, task_id, requester)
+    }
+
+    /// Approves (`approve = true`) or rejects (`approve = false`) a pending
+    /// extension request. Only the task owner may call this.
+    /// Emits `DeadlineExtensionDecided`.
+    pub fn decide_extension_request(
+        env: Env,
+        task_id: BytesN<32>,
+        owner: Address,
+        requester: Address,
+        approve: bool,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::decide_extension_request(env, task_id, owner, requester, approve)
+    }
+
+    // ============================================================================
+    // Task 2 — Submission Revision Counter & Traceable History
+    // ============================================================================
+
+    /// Revises a submission with new content before the owner has reviewed it.
+    ///
+    /// Increments the revision counter, archives the previous content, and
+    /// stores the new content. Emits `SubmissionRevised`.
+    pub fn revise_submission(
+        env: Env,
+        submission_id: BytesN<32>,
+        submitter: Address,
+        new_content: String,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::revise_submission(env, submission_id, submitter, new_content)
+    }
+
+    /// Returns the revision snapshot for a specific previous revision number.
+    pub fn get_revision_record(
+        env: Env,
+        submission_id: BytesN<32>,
+        revision: u32,
+    ) -> Result<base::types::RevisionRecord, base::errors::Error> {
+        autoshare_logic::get_revision_record(env, submission_id, revision)
+    }
+
+    /// Returns all revision snapshots for a submission in ascending order.
+    pub fn get_revision_history(
+        env: Env,
+        submission_id: BytesN<32>,
+    ) -> Vec<base::types::RevisionRecord> {
+        autoshare_logic::get_revision_history(env, submission_id)
+    }
+
+    // ============================================================================
+    // Task 3 — Role Classifications for AutoShare Group Membership
+    // ============================================================================
+
+    /// Returns the role (`Admin` = 1, `Member` = 0) of `member` in `group_id`.
+    pub fn get_member_role(
+        env: Env,
+        group_id: BytesN<32>,
+        member: Address,
+    ) -> Result<base::types::MemberRole, base::errors::Error> {
+        autoshare_logic::get_member_role(env, group_id, member)
+    }
+
+    /// Changes the role of `target_member` in `group_id`.
+    ///
+    /// `caller` must hold the `Admin` role for the group. Demoting the last
+    /// admin is rejected. Emits `MemberRoleUpdated`.
+    pub fn change_member_role(
+        env: Env,
+        group_id: BytesN<32>,
+        caller: Address,
+        target_member: Address,
+        new_role: base::types::MemberRole,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::change_member_role(env, group_id, caller, target_member, new_role)
+    }
+
+    // ============================================================================
+    // Task 4 — Functional Category Identifiers for TaskBounty Records
+    // ============================================================================
+
+    /// Assigns a functional category to a TaskBounty record.
+    ///
+    /// Only the task creator may call this. The task must not be revoked or
+    /// expired. Emits `TaskCategoryAssigned` carrying the category slug.
+    pub fn set_task_category(
+        env: Env,
+        task_id: BytesN<32>,
+        caller: Address,
+        category: base::types::TaskCategory,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::set_task_category(env, task_id, caller, category)
+    }
+
+    /// Returns the `OptTaskCategory` assigned to `task_id` (`None` variant if unset).
+    pub fn get_task_category(
+        env: Env,
+        task_id: BytesN<32>,
+    ) -> Result<base::types::OptTaskCategory, base::errors::Error> {
+        autoshare_logic::get_task_category(env, task_id)
+    }
+
+    /// Returns all active tasks assigned the given category (audit-log order).
+    pub fn get_tasks_by_category(
+        env: Env,
+        category: base::types::TaskCategory,
+    ) -> Vec<base::types::ScheduledNotification> {
+        autoshare_logic::get_tasks_by_category(env, category)
+    }
 }
 
 #[cfg(test)]
@@ -1293,7 +1615,6 @@ pub mod test_utils;
 #[cfg(test)]
 mod tests {
     mod access_control_test;
-    mod event_payload_consistency_test;
     mod access_log_test;
     mod archive_notification_test;
     mod audit_log_test;
@@ -1305,38 +1626,52 @@ mod tests {
     mod channel_metadata_test;
     mod channel_subscription_test;
     mod clock_test;
+    mod deadline_extension_test;
+    mod enumeration_limit_test;
     mod event_compatibility_test;
+    mod event_payload_consistency_test;
     mod event_regression_test;
-    mod expired_authorization_test;
+    mod event_schema_version_test;
     mod expiration_test;
+    mod expired_authorization_test;
     mod extended_coverage_test;
+    mod group_admin_transfer_test;
     mod deadline_extension_test;
     mod fuzz_test;
-    mod input_bounds_test;
+    mod group_withdrawal_test;
     mod initialization_state_test;
+    mod input_bounds_test;
+    mod invitation_test;
     mod metadata_validation_test;
     mod mock_token_test;
+    mod network_config_test;
+    mod nonce_replay_test;
     mod notification_lifetime_test;
     mod notification_test;
     mod notification_validation_test;
     mod notification_version_test;
-    mod network_config_test;
-    mod nonce_replay_test;
     mod ownership_transfer_test;
     mod pause_test;
     mod payload_validation_test;
     mod preferences_test;
     mod revocation_test;
-    mod event_schema_version_test;
     mod schema_version_test;
+    mod group_config_test;
     mod state_snapshot_test;
-    mod storage_optimization_test;
     mod storage_lifecycle_test;
+    mod storage_optimization_test;
+    mod storage_migration_test;
     mod structured_error_codes_test;
+    mod submission_review_test;
     mod subscription_cancellation_test;
+    mod task_metadata_test;
+    mod subscription_pause_test;
     mod enumeration_limit_test;
-    mod network_config_test;
     mod template_registry_test;
     mod test_utils_test;
     mod version_test;
+    mod contributor_extension_test;
+    mod submission_revision_test;
+    mod member_role_test;
+    mod task_category_test;
 }

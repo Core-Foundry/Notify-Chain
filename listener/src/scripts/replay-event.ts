@@ -137,7 +137,7 @@ async function main() {
     }
 
     // Initialize deduplication service
-    const deduplicationService = new EventDeduplicationService(db);
+    const deduplicationService = new EventDeduplicationService(db, { network: config.stellarNetwork });
 
     // Initialize Discord service if configured
     let discordService: DiscordNotificationService | null = null;

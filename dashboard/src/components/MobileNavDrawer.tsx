@@ -25,10 +25,15 @@ export type Tab =
   | 'channels'
   | 'destinations'
   | 'rpc-benchmark'
+  | 'contract-detail'
+  | 'event-detail';
   | 'transaction-trace'
   | 'contract-detail'
   | 'bookmarks';
+  | 'summary';
 
+  | 'event-detail'
+  | 'transaction-trace';
 export interface NavItem {
   id: Tab;
   label: string;
@@ -44,6 +49,8 @@ export const NAV_ITEMS: NavItem[] = [
   {
     id: 'bookmarks',
     label: 'Bookmarks',
+    id: 'summary',
+    label: 'Activity Summary',
     group: 'Monitoring',
   },
   {
@@ -113,6 +120,44 @@ export const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+/**
+ * Tabs that render a panel but never appear in the navigation lists because
+ * they are parameterized detail routes (contract-detail?address=…,
+ * event-detail?eventId=…).
+ */
+export const DETAIL_ROUTE_ITEMS: NavItem[] = [
+  { id: 'contract-detail', label: 'Contract Details' },
+  { id: 'event-detail', label: 'Event Details' },
+];
+
+/** Every tab that can render a panel, including hidden detail routes (#1279). */
+export const PANEL_TABS: NavItem[] = [...NAV_ITEMS, ...DETAIL_ROUTE_ITEMS];
+
+/**
+ * Resolves the active tab from a location hash.
+ *
+ * Handles both exact tab hashes (`#explorer`) and parameterized detail routes
+ * (`#contract-detail?address=…`, `#event-detail?eventId=…`) so direct
+ * navigation keeps working on hard loads and hash changes (#1279).
+ */
+export function resolveTabFromHash(hash: string): Tab | null {
+  const value = hash.replace(/^#/, '');
+
+  if (PANEL_TABS.some((item) => item.id === value)) {
+    return value as Tab;
+  }
+
+  if (value.startsWith('contract-detail?')) {
+    return 'contract-detail';
+  }
+
+  if (value.startsWith('event-detail?')) {
+    return 'event-detail';
+  }
+
+  return null;
+}
+
 const FOCUSABLE_SELECTOR = [
   'a[href]',
   'button:not([disabled])',
@@ -127,29 +172,20 @@ interface MobileNavDrawerProps {
   onSelectTab: (tab: Tab) => void;
 }
 
-export function MobileNavDrawer({
-  isOpen,
-  onClose,
-  activeTab,
-  onSelectTab,
-}: MobileNavDrawerProps) {
+export function MobileNavDrawer({ isOpen, onClose, activeTab, onSelectTab }: MobileNavDrawerProps) {
   const drawerRef = useRef<HTMLDivElement>(null);
   const previousActiveElement = useRef<HTMLElement | null>(null);
 
   // Focus management on open/close
   useEffect(() => {
     if (isOpen) {
-      previousActiveElement.current =
-        document.activeElement as HTMLElement;
+      previousActiveElement.current = document.activeElement as HTMLElement;
 
       document.body.style.overflow = 'hidden';
 
       // Focus first nav item after a small delay to let DOM render
       const timer = setTimeout(() => {
-        const first =
-          drawerRef.current?.querySelector<HTMLElement>(
-            FOCUSABLE_SELECTOR,
-          );
+        const first = drawerRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
 
         first?.focus();
       }, 50);
@@ -183,9 +219,7 @@ export function MobileNavDrawer({
     }
 
     const focusable = Array.from(
-      drawerRef.current?.querySelectorAll<HTMLElement>(
-        FOCUSABLE_SELECTOR,
-      ) ?? [],
+      drawerRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR) ?? [],
     );
 
     if (focusable.length === 0) {
@@ -211,20 +245,17 @@ export function MobileNavDrawer({
   };
 
   // Group items by group label
-  const groups = NAV_ITEMS.reduce<Record<string, NavItem[]>>(
-    (acc, item) => {
-      const group = item.group ?? 'Other';
+  const groups = NAV_ITEMS.reduce<Record<string, NavItem[]>>((acc, item) => {
+    const group = item.group ?? 'Other';
 
-      if (!acc[group]) {
-        acc[group] = [];
-      }
+    if (!acc[group]) {
+      acc[group] = [];
+    }
 
-      acc[group].push(item);
+    acc[group].push(item);
 
-      return acc;
-    },
-    {},
-  );
+    return acc;
+  }, {});
 
   if (!isOpen) {
     return null;
@@ -233,11 +264,7 @@ export function MobileNavDrawer({
   return (
     <>
       {/* Backdrop */}
-      <div
-        className="mobile-drawer__backdrop"
-        aria-hidden="true"
-        onClick={onClose}
-      />
+      <div className="mobile-drawer__backdrop" aria-hidden="true" onClick={onClose} />
 
       {/* Drawer panel */}
       <div
@@ -245,15 +272,11 @@ export function MobileNavDrawer({
         role="dialog"
         aria-modal="true"
         aria-label="Navigation menu"
-        className={`mobile-drawer${
-          isOpen ? ' mobile-drawer--open' : ''
-        }`}
+        className={`mobile-drawer${isOpen ? ' mobile-drawer--open' : ''}`}
         onKeyDown={handleKeyDown}
       >
         <div className="mobile-drawer__header">
-          <span className="mobile-drawer__title">
-            NotifyChain
-          </span>
+          <span className="mobile-drawer__title">NotifyChain</span>
 
           <button
             type="button"
@@ -265,44 +288,24 @@ export function MobileNavDrawer({
           </button>
         </div>
 
-        <nav
-          aria-label="Mobile navigation"
-          className="mobile-drawer__nav"
-        >
+        <nav aria-label="Mobile navigation" className="mobile-drawer__nav">
           {Object.entries(groups).map(([groupLabel, items]) => (
-            <div
-              key={groupLabel}
-              className="mobile-drawer__group"
-            >
-              <p
-                className="mobile-drawer__group-label"
-                aria-hidden="true"
-              >
+            <div key={groupLabel} className="mobile-drawer__group">
+              <p className="mobile-drawer__group-label" aria-hidden="true">
                 {groupLabel}
               </p>
 
-              <ul
-                role="menu"
-                className="mobile-drawer__list"
-              >
+              <ul role="menu" className="mobile-drawer__list">
                 {items.map((item) => (
                   <li key={item.id} role="none">
                     <button
                       type="button"
                       role="menuitem"
-                      aria-current={
-                        activeTab === item.id
-                          ? 'page'
-                          : undefined
-                      }
+                      aria-current={activeTab === item.id ? 'page' : undefined}
                       className={`mobile-drawer__item${
-                        activeTab === item.id
-                          ? ' mobile-drawer__item--active'
-                          : ''
+                        activeTab === item.id ? ' mobile-drawer__item--active' : ''
                       }`}
-                      onClick={() =>
-                        handleSelect(item.id)
-                      }
+                      onClick={() => handleSelect(item.id)}
                     >
                       {item.label}
                     </button>
