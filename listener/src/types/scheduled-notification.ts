@@ -173,4 +173,14 @@ export interface DeadLetterQueueEntry {
   createdAt?: Date;
   lastRetriedAt?: Date | null;
   retryCount: number;
+  retryHistory: DeadLetterRetryHistoryEntry[];
+}
+
+export interface DeadLetterRetryHistoryEntry {
+  executionAttempt: number;
+  executionTime: Date;
+  status: 'SUCCESS' | 'FAILED' | 'RETRY' | 'DEAD_LETTERED';
+  errorMessage: string | null;
+  responseData: string | null;
+  durationMs: number | null;
 }

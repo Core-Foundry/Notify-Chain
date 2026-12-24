@@ -199,7 +199,7 @@ fn validate_content(content: &String) -> Result<(), Error> {
         return Err(Error::TemplateContentEmpty);
     }
     if content.len() > MAX_EVENT_PAYLOAD_LEN {
-        return Err(Error::PayloadExceedsMaxLength);
+        return Err(Error::InputTooLarge);
     }
     Ok(())
 }

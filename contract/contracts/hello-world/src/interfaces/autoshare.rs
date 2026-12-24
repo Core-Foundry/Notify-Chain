@@ -75,7 +75,29 @@ pub trait AutoShareTrait {
     /// Retrieves all AutoShare groups.
     fn get_all_groups(env: Env) -> Vec<AutoShareDetails>;
 
-    /// Retrieves all AutoShare groups created by a specific address.
+    /// Returns the nominated administrator for a group, if a transfer is pending.
+    fn get_pending_group_admin(
+        env: Env,
+        id: BytesN<32>,
+    ) -> Result<Option<Address>, crate::base::errors::Error>;
+
+    /// Nominates a new group administrator. The current administrator retains
+    /// control until the nominee accepts.
+    fn initiate_group_admin_transfer(
+        env: Env,
+        id: BytesN<32>,
+        current_admin: Address,
+        new_admin: Address,
+    ) -> Result<(), crate::base::errors::Error>;
+
+    /// Accepts a pending group-administrator transfer.
+    fn accept_group_admin_transfer(
+        env: Env,
+        id: BytesN<32>,
+        new_admin: Address,
+    ) -> Result<(), crate::base::errors::Error>;
+
+    /// Retrieves all AutoShare groups currently administered by a specific address.
     fn get_groups_by_creator(env: Env, creator: Address) -> Vec<AutoShareDetails>;
 
     /// Checks if an address is a member of a specific group.

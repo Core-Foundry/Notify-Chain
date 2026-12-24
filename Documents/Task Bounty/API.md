@@ -151,6 +151,34 @@ bounty.approveSubmission(1, 1);
 
 ---
 
+#### `acknowledgeSubmission`
+```solidity
+function acknowledgeSubmission(
+    uint256 taskId,
+    uint256 submissionId
+) external
+```
+
+Record the task poster's receipt of a pending submission for review. This does
+not approve or reject the work and does not change its status or release payment.
+
+**Requirements:**
+- Caller must be task poster
+- Task and submission must exist, and the submission must belong to the task
+- Submission status must be `Pending`
+- A submission can be acknowledged only once; duplicates fail with
+  `SubmissionAlreadyAcknowledged`
+
+**Emits:** `SubmissionAcknowledged`
+
+Query the stored receipt record with:
+`getSubmissionAcknowledgement(submissionId)` returns an optional
+`SubmissionAcknowledgement` containing `task_id`, `submission_id`,
+`acknowledged_by`, and `acknowledged_at`. The query returns no record before
+acknowledgement.
+
+---
+
 #### `rejectSubmission`
 ```solidity
 function rejectSubmission(
@@ -237,6 +265,38 @@ Raise a dispute for a submission.
 ```solidity
 bounty.raiseDispute(1, 1, "Work does not meet stated requirements");
 ```
+
+---
+
+#### `registerDisputeEvidence`
+```solidity
+function registerDisputeEvidence(
+    uint64 disputeId,
+    address submitter,
+    string calldata reference
+) external
+```
+
+Attach an external evidence reference to an open dispute. Only the task poster
+or submission contributor may register evidence. References must be non-empty,
+at most 2048 bytes, and start with `https://` or `ipfs://`. The contract stores
+the reference without fetching or validating the external content.
+
+**Emits:** `DisputeEvidenceRegistered`
+
+---
+
+#### `getDisputeEvidenceReferences`
+```solidity
+function getDisputeEvidenceReferences(uint64 disputeId)
+    external
+    view
+    returns (DisputeEvidenceReference[] memory references)
+```
+
+Return all evidence references registered for an existing dispute, in
+registration order. Each record contains the dispute ID, submitter, reference,
+and ledger timestamp.
 
 ---
 
@@ -734,6 +794,21 @@ Emitted when a submission is approved.
 
 ---
 
+#### `SubmissionAcknowledged`
+```solidity
+event SubmissionAcknowledged(
+    uint256 indexed taskId,
+    uint256 indexed submissionId,
+    address indexed poster,
+    uint256 acknowledgedAt
+)
+```
+
+Emitted when the task poster records receipt of a pending submission. This is
+receipt confirmation only and is distinct from approval.
+
+---
+
 #### `SubmissionRejected`
 ```solidity
 event SubmissionRejected(
@@ -767,6 +842,17 @@ event DisputeRaised(
 ```
 
 Emitted when a dispute is raised.
+
+---
+
+#### `DisputeEvidenceRegistered`
+```text
+Topics: ("disp", "evidence")
+Data: (disputeId, submitter, reference, submittedAt)
+```
+
+Emitted after an authorized participant registers a reference for an open
+dispute.
 
 ---
 
@@ -814,6 +900,7 @@ Emitted when a dispute is resolved.
 - `InvalidDeadline()`: Deadline is invalid
 - `InvalidMaxSubmissions()`: Max submissions is invalid
 - `AlreadySubmitted()`: Contributor already submitted
+- `SubmissionAlreadyAcknowledged()`: Submission receipt was already acknowledged
 - `MaxSubmissionsReached()`: Max submissions reached
 - `PaymentFailed()`: Payment transfer failed
 - `ReentrancyDetected()`: Reentrancy attempt detected
@@ -822,7 +909,8 @@ Emitted when a dispute is resolved.
 
 - `Unauthorized()`: Caller not authorized
 - `DisputeNotFound()`: Dispute doesn't exist
-- `InvalidDisputeStatus()`: Dispute not in correct status
+- `InvalidDisputeStatus()`: Dispute is not in the required status
+- `InvalidEvidenceReference()`: Evidence reference format or length is invalid
 - `DisputeAlreadyExists()`: Dispute already exists for submission
 
 ---
