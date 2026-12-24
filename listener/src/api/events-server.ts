@@ -39,6 +39,7 @@ import { TemplateService } from '../services/template-service';
 import { handleTemplateRoutes } from './template-routes';
 import { sendOk, sendErr, sendJson, ErrorCode } from '../utils/response';
 import { normalizePaginationParams } from '../utils/pagination';
+import { resolveEventOutputFormat, sendEvents, sendUnsupportedFormat } from './event-serializers';
 import { handleEventAggregationRequest } from './event-aggregation-api';
 import { EventAggregationService } from '../services/event-aggregation-service';
 import { handleEventRecordRequest } from './event-record-api';
@@ -1002,6 +1003,11 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
     // required; the range must be well-formed and must not exceed
     // MAX_LEDGER_RANGE (10 000) ledgers.
     if (req.method === 'GET' && url.pathname === '/api/events/history') {
+      const outputFormat = resolveEventOutputFormat(url.searchParams.get('format'));
+      if (!outputFormat.ok) {
+        sendUnsupportedFormat(res, outputFormat.requested);
+        return;
+      }
       const fromParam = url.searchParams.get('fromLedger');
       const toParam = url.searchParams.get('toLedger');
       const networkQuery = resolveNetworkQuery(url);
@@ -1062,7 +1068,7 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         returned: events.length,
       });
 
-      sendOk(res, 200, {
+      sendEvents(res, outputFormat.format, events, {
         count: events.length,
         startLedger: range.startLedger,
         endLedger: range.endLedger,
@@ -1139,6 +1145,12 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
     }
 
     // GET /api/events
+    if (req.method === 'GET' && url.pathname.startsWith('/api/events')) {
+      const outputFormat = resolveEventOutputFormat(url.searchParams.get('format'));
+      if (!outputFormat.ok) {
+        sendUnsupportedFormat(res, outputFormat.requested);
+        return;
+      }
     if (req.method === 'GET' && url.pathname === '/api/events') {
       const networkQuery = resolveNetworkQuery(url);
       if (rejectUnknownNetwork(networkQuery, res, correlationId)) return;
@@ -1251,6 +1263,7 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         sortOrder: sortOptions.sortOrder,
       });
 
+      sendEvents(res, outputFormat.format, events, { count: eventRegistry.count(), events });
       sendOk(res, 200, {
         count: eventRegistry.count(),
         events,
