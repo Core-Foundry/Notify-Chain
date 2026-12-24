@@ -36,7 +36,13 @@ fn schedule_at(
     ttl: u64,
 ) -> u64 {
     env.ledger().set_timestamp(now);
-    client.schedule_notification(id, creator, &ttl, &title(env), &NotificationPriority::Medium);
+    client.schedule_notification(
+        id,
+        creator,
+        &ttl,
+        &title(env),
+        &NotificationPriority::Medium,
+    );
     now + ttl
 }
 
@@ -75,7 +81,10 @@ fn creator_can_extend_deadline_to_later_timestamp() {
     client.extend_task_deadline(&id, &creator, &10_000);
 
     let stored = client.get_notification(&id);
-    assert_eq!(stored.expires_at, 10_000, "expires_at must equal new_deadline");
+    assert_eq!(
+        stored.expires_at, 10_000,
+        "expires_at must equal new_deadline"
+    );
 }
 
 #[test]
@@ -114,7 +123,10 @@ fn admin_cannot_extend_task_deadline() {
     schedule_at(&t.env, &client, &id, &creator, 1_000, 3_600);
 
     let result = client.try_extend_task_deadline(&id, &t.admin, &10_000);
-    assert!(result.is_err(), "admin must not be able to extend a task deadline");
+    assert!(
+        result.is_err(),
+        "admin must not be able to extend a task deadline"
+    );
 }
 
 #[test]
@@ -128,7 +140,10 @@ fn third_party_cannot_extend_task_deadline() {
     schedule_at(&t.env, &client, &id, &creator, 1_000, 3_600);
 
     let result = client.try_extend_task_deadline(&id, &other, &10_000);
-    assert!(result.is_err(), "unrelated address must not be able to extend");
+    assert!(
+        result.is_err(),
+        "unrelated address must not be able to extend"
+    );
 }
 
 // ============================================================================
@@ -175,7 +190,10 @@ fn cannot_extend_delivered_task() {
     client.confirm_notification_delivery(&id, &creator);
 
     let result = client.try_extend_task_deadline(&id, &creator, &999_999);
-    assert!(result.is_err(), "delivered (completed) task must not be extendable");
+    assert!(
+        result.is_err(),
+        "delivered (completed) task must not be extendable"
+    );
 }
 
 #[test]
@@ -189,7 +207,10 @@ fn cannot_extend_recalled_task() {
     client.recall_notification(&id, &creator);
 
     let result = client.try_extend_task_deadline(&id, &creator, &999_999);
-    assert!(result.is_err(), "recalled (cancelled) task must not be extendable");
+    assert!(
+        result.is_err(),
+        "recalled (cancelled) task must not be extendable"
+    );
 }
 
 // ============================================================================
@@ -206,7 +227,10 @@ fn new_deadline_equal_to_current_is_rejected() {
     let current_expires_at = schedule_at(&t.env, &client, &id, &creator, 1_000, 3_600);
 
     let result = client.try_extend_task_deadline(&id, &creator, &current_expires_at);
-    assert!(result.is_err(), "new_deadline equal to expires_at must be rejected");
+    assert!(
+        result.is_err(),
+        "new_deadline equal to expires_at must be rejected"
+    );
 }
 
 #[test]
@@ -219,7 +243,10 @@ fn new_deadline_before_current_is_rejected() {
     schedule_at(&t.env, &client, &id, &creator, 1_000, 3_600);
 
     let result = client.try_extend_task_deadline(&id, &creator, &100); // well before 4_600
-    assert!(result.is_err(), "new_deadline earlier than expires_at must be rejected");
+    assert!(
+        result.is_err(),
+        "new_deadline earlier than expires_at must be rejected"
+    );
 }
 
 #[test]

@@ -204,6 +204,8 @@ stellar contract invoke \
 
 To ensure reproducible builds, verify contract validity, and guarantee correct function signatures and event catalogs, follow these verification procedures.
 
+> For a dedicated, step-by-step verification guide — including post-deployment state checks, network binding verification, deployment manifest validation, off-chain alignment, a readiness checklist, and troubleshooting for every common failure — see **[docs/CONTRACT_DEPLOYMENT_VERIFICATION.md](docs/CONTRACT_DEPLOYMENT_VERIFICATION.md)**.
+
 ### 4.1 Build Hash Verification (Before Deployment)
 You can verify the compiled bytecode interface to ensure it hasn't been altered and is safe to deploy:
 ```bash

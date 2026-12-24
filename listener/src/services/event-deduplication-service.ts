@@ -192,60 +192,40 @@ export class EventDeduplicationService {
     txMetadata?: TransactionMetadata | null,
   ): Promise<void> {
     const fingerprint = generateFingerprint(eventId, contractAddress, this.network);
-    const fingerprint = generateFingerprint(eventId, contractAddress);
     const serializedMetadata = serializeMetadata(txMetadata);
     const metadataStatus = txMetadata?.metadataStatus ?? null;
     try {
       await this.db.run(
         `
         INSERT INTO processed_events (
-          event_id, contract_address, fingerprint, ledger_number, tx_hash,
-          event_type, notification_sent, status, error_reason, is_reorg_duplicate
+          event_id, contract_address, network, fingerprint, ledger_number, tx_hash,
+          event_type, notification_sent, status, error_reason, is_reorg_duplicate,
+          tx_metadata, metadata_status
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
         ON CONFLICT(fingerprint) DO UPDATE SET
           status = excluded.status,
           notification_sent = excluded.notification_sent,
           error_reason = excluded.error_reason,
+          tx_metadata = COALESCE(excluded.tx_metadata, processed_events.tx_metadata),
+          metadata_status = COALESCE(excluded.metadata_status, processed_events.metadata_status),
           processed_at = CURRENT_TIMESTAMP
         `,
-        [eventId, contractAddress, fingerprint, ledgerNumber, txHash ?? null, eventType,
-          notificationSent ? 1 : 0, status, errorReason ?? null],
+        [
+          eventId,
+          contractAddress,
+          this.network || UNKNOWN_NETWORK,
+          fingerprint,
+          ledgerNumber,
+          txHash ?? null,
+          eventType,
+          notificationSent ? 1 : 0,
+          status,
+          errorReason ?? null,
+          serializedMetadata,
+          metadataStatus,
+        ],
       );
-
-        UPDATE processed_events
-        SET status = ?, notification_sent = ?, error_reason = ?,
-            tx_metadata = COALESCE(?, tx_metadata),
-            metadata_status = COALESCE(?, metadata_status),
-            processed_at = CURRENT_TIMESTAMP
-        WHERE fingerprint = ?
-        `,
-        [status, notificationSent ? 1 : 0, errorReason ?? null, serializedMetadata, metadataStatus, fingerprint],
-      );
-
-      if (result.changes === 0) {
-        await this.db.run(
-          `
-          INSERT INTO processed_events (
-            event_id, contract_address, network, fingerprint, ledger_number, tx_hash,
-            event_type, notification_sent, status, error_reason, is_reorg_duplicate
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-          ON CONFLICT(fingerprint) DO NOTHING
-          `,
-          [eventId, contractAddress, this.network || UNKNOWN_NETWORK, fingerprint, ledgerNumber, txHash ?? null, eventType,
-            notificationSent ? 1 : 0, status, errorReason ?? null],
-            event_id, contract_address, fingerprint, ledger_number, tx_hash,
-            event_type, notification_sent, status, error_reason, is_reorg_duplicate,
-            tx_metadata, metadata_status
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-          ON CONFLICT(fingerprint) DO NOTHING
-          `,
-          [eventId, contractAddress, fingerprint, ledgerNumber, txHash ?? null, eventType,
-            notificationSent ? 1 : 0, status, errorReason ?? null, serializedMetadata, metadataStatus],
-        );
-      }
 
       logger.info('Event processed and recorded', {
         eventId,
@@ -280,7 +260,7 @@ export class EventDeduplicationService {
       outcome: 'processed' | 'duplicate' | 'skipped' | 'error';
     },
   ): Promise<boolean> {
-    const fingerprint = generateFingerprint(eventId, contractAddress);
+    const fingerprint = generateFingerprint(eventId, contractAddress, this.network);
     const value = (v: number | null | undefined) =>
       typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
     try {
@@ -351,7 +331,7 @@ export class EventDeduplicationService {
         JOIN processed_events p ON p.id = t.processed_event_id
         WHERE p.fingerprint = ?
         `,
-        [generateFingerprint(eventId, contractAddress)],
+        [generateFingerprint(eventId, contractAddress, this.network)],
       );
       const row = rows[0];
       if (!row) return null;
@@ -456,7 +436,6 @@ export class EventDeduplicationService {
   ): Promise<void> {
     try {
       const fingerprint = generateFingerprint(eventId, contractAddress, this.network);
-      const fingerprint = generateFingerprint(eventId, contractAddress);
       const serializedMetadata = serializeMetadata(txMetadata);
       const metadataStatus = txMetadata?.metadataStatus ?? null;
 
@@ -468,14 +447,10 @@ export class EventDeduplicationService {
         `
         INSERT INTO processed_events (
           event_id, contract_address, network, fingerprint, ledger_number, tx_hash,
-          event_type, notification_sent, status, error_reason, is_reorg_duplicate
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-          event_id, contract_address, fingerprint, ledger_number, tx_hash,
           event_type, notification_sent, status, error_reason, is_reorg_duplicate,
           tx_metadata, metadata_status
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
         ON CONFLICT(fingerprint) DO UPDATE SET
           is_reorg_duplicate = 1,
           reorg_detection_count = processed_events.reorg_detection_count + 1,
@@ -486,8 +461,20 @@ export class EventDeduplicationService {
           metadata_status = COALESCE(excluded.metadata_status, processed_events.metadata_status)
         RETURNING reorg_detection_count
         `,
-        [eventId, contractAddress, this.network || UNKNOWN_NETWORK, fingerprint, ledgerNumber, txHash, eventType, notificationSent ? 1 : 0, status, errorReason]
-        [eventId, contractAddress, fingerprint, ledgerNumber, txHash, eventType, notificationSent ? 1 : 0, status, errorReason, serializedMetadata, metadataStatus]
+        [
+          eventId,
+          contractAddress,
+          this.network || UNKNOWN_NETWORK,
+          fingerprint,
+          ledgerNumber,
+          txHash ?? null,
+          eventType,
+          notificationSent ? 1 : 0,
+          status,
+          errorReason ?? null,
+          serializedMetadata,
+          metadataStatus,
+        ],
       );
 
       const reorgDetectionCount = rows[0]?.reorg_detection_count ?? 0;
@@ -529,7 +516,7 @@ export class EventDeduplicationService {
     contractAddress: string,
   ): Promise<ProcessedEventRecord | null> {
     try {
-      const fingerprint = generateFingerprint(eventId, contractAddress);
+      const fingerprint = generateFingerprint(eventId, contractAddress, this.network);
       const rows = await this.db.all(
         `
         SELECT event_id, contract_address, fingerprint, ledger_number, tx_hash,

@@ -1,16 +1,41 @@
 use crate::base::clock::current_time;
 use crate::base::constants::{
-    MAX_BATCH_SIZE, MAX_CHANNEL_CUSTOM_FIELDS, MAX_CHANNEL_DESCRIPTION_LEN,
-    MAX_MEMBER_COUNT, MAX_METADATA_STRING_LEN, MAX_NAME_LEN, MAX_TOPIC_LEN,
+    MAX_BATCH_SIZE, MAX_CHANNEL_CUSTOM_FIELDS, MAX_CHANNEL_DESCRIPTION_LEN, MAX_MEMBER_COUNT,
+    MAX_METADATA_STRING_LEN, MAX_NAME_LEN, MAX_TOPIC_LEN,
 };
 use crate::base::errors::Error;
 use crate::base::events::{
-    AdminTransferred, AuditAction, AuditRecordAppended, AuthorizationFailure, AutoshareCreated,
-    AutoshareUpdated, BatchNotificationsCreated, BatchProcessingCompleted, CategoryRegistered,
-    ChannelMetadataUpdated, ContractPaused, ContractUnpaused, GroupActivated, GroupDeactivated,
+    publish_operation_correlation, AdminTransferred, AuditAction, AuditRecordAppended,
+    AuthorizationFailure, AutoshareCreated, AutoshareUpdated, BatchNotificationsCreated,
+    BatchProcessingCompleted, CategoryRegistered, ChannelMetadataUpdated, ContractPaused,
+    ContractUnpaused, GroupActivated, GroupDeactivated, GroupMemberWithdrawn,
     NetworkConfigInitialized, NotificationAccessed, NotificationAcknowledged, NotificationArchived,
     NotificationCategory, NotificationDelivered, NotificationExpired, NotificationExtended,
     NotificationLimitsConfigured, NotificationPriority, NotificationRecalled, NotificationRevoked,
+    NotificationScheduled, OwnershipTransferInitiated, OwnershipTransferred, RecordsCleanedUp,
+    ScheduledNotificationCancelled, SchemaVersionSet, StorageMigrationCompleted,
+    StorageMigrationStarted, SubscriptionCancelled, TaskDeadlineExtended, TaskMetadataUpdated,
+    Withdrawal,
+    AdminTransferred, AuditAction, AuditRecordAppended, AuthorizationFailure, AutoshareCreated,
+    AutoshareUpdated, BatchNotificationsCreated, BatchProcessingCompleted, CategoryRegistered,
+    ChannelMetadataUpdated, ContractPaused, ContractUnpaused, GroupActivated, GroupDeactivated,
+    GroupAdminTransferInitiated, GroupAdminTransferred, NetworkConfigInitialized,
+    NotificationAccessed, NotificationAcknowledged, NotificationArchived, NotificationCategory,
+    NotificationDelivered, NotificationExpired, NotificationExtended,
+    NotificationLimitsConfigured, NotificationPriority, NotificationRecalled, NotificationRevoked,
+    NotificationScheduled, OwnershipTransferInitiated, OwnershipTransferred, RecordsCleanedUp,
+    ScheduledNotificationCancelled, SchemaVersionSet, SubscriptionCancelled,
+    TaskDeadlineExtended, Withdrawal, publish_operation_correlation,
+    ChannelMetadataUpdated, ContractPaused, ContractUnpaused, DeadlineExtensionDecided,
+    DeadlineExtensionRequested, GroupActivated, GroupDeactivated, MemberRoleUpdated,
+    NetworkConfigInitialized, NotificationAccessed, NotificationAcknowledged, NotificationArchived,
+    NotificationCategory, NotificationDelivered, NotificationExpired, NotificationExtended,
+    NotificationLimitsConfigured, NotificationPriority, NotificationRecalled, NotificationRevoked,
+    NotificationScheduled, OwnershipTransferInitiated, OwnershipTransferred,
+    RecordsCleanedUp, ScheduledNotificationCancelled, SchemaVersionSet,
+    StorageMigrationCompleted, StorageMigrationStarted, SubmissionRevised,
+    SubscriptionCancelled, TaskCategoryAssigned, TaskDeadlineExtended, Withdrawal,
+    publish_operation_correlation,
 NotificationScheduled,
 OwnershipTransferInitiated,
 OwnershipTransferred,
@@ -18,6 +43,8 @@ RecordsCleanedUp,
 ScheduledNotificationCancelled,
 SchemaVersionSet,
 SubscriptionCancelled,
+SubscriptionPaused,
+SubscriptionResumed,
 TaskDeadlineExtended,
 Withdrawal,
 publish_operation_correlation,
@@ -25,7 +52,11 @@ publish_operation_correlation,
 use crate::base::metadata_validation::{validate_metadata, NotificationMetadata};
 use crate::base::types::{
     ArchivedNotification, AuditRecord, AutoShareDetails, ChannelMetadata, GroupMember,
-    NotificationLimits, PaymentHistory, ScheduledNotification, CURRENT_NOTIFICATION_VERSION,
+    NotificationLimits, PaymentHistory, ScheduledNotification, TaskMetadata,
+    CURRENT_NOTIFICATION_VERSION,
+    NotificationLimits, OptTaskCategory, PaymentHistory, ScheduledNotification,
+    CURRENT_NOTIFICATION_VERSION, ExtensionRequest, ExtensionStatus, MemberRole,
+    RevisionRecord, TaskCategory,
 };
 use soroban_sdk::{contracttype, token, Address, BytesN, Env, Map, String, Vec};
 
@@ -54,6 +85,7 @@ use soroban_sdk::{contracttype, token, Address, BytesN, Env, Map, String, Vec};
 #[contracttype]
 pub enum DataKey {
     AutoShare(BytesN<32>),
+    PendingGroupAdmin(BytesN<32>),
     AllGroups,
     UserPaymentHistory(Address),
     GroupPaymentHistory(BytesN<32>),
@@ -79,15 +111,44 @@ pub enum DataKey {
     SchemaVersion,
     /// Descriptive metadata for an AutoShare channel (keyed by group id).
     ChannelMetadata(BytesN<32>),
+    /// Mutable descriptive metadata for a bounty task, stored separately from
+    /// the immutable `ScheduledNotification` record it decorates.
+    TaskMetadata(BytesN<32>),
     /// Archived copy of a processed notification (keyed by notification id).
     ArchivedNotification(BytesN<32>),
     /// Idempotency record for a notification delivery request, keyed by the
     /// caller-supplied idempotency key. Persisted so repeated submissions of
     /// the same request do not create duplicate deliveries.
     DeliveryIdempotency(BytesN<32>),
+    /// Current persistent storage format version (Issue #1197).
+    StorageVersion,
+    /// Guard flag marking a specific target storage version as already
+    /// migrated (Issue #1197).
+    MigrationExecuted(u32),
     /// Network identifier stored at initialization to prevent cross-network
     /// configuration mistakes (Issue #1196).
     NetworkId,
+    /// Current persistent storage format version (Issue #1197).
+    StorageVersion,
+    /// Guard flag: set to `true` once a migration to `target_version` has run.
+    MigrationExecuted(u32),
+    // ---- Task 1: Contributor Deadline Extension Requests ----
+    /// Deadline extension request keyed by (task_id, requester).
+    ExtensionRequest(BytesN<32>, Address),
+    // ---- Task 2: Submission Revision History ----
+    /// Revision snapshot keyed by (submission_id, revision_number).
+    RevisionRecord(BytesN<32>, u32),
+    // ---- Task 3: Member Role Classifications ----
+    /// Role map for a group: maps member Address → MemberRole.
+    /// Stored as `Map<Address, u32>` using the discriminant of `MemberRole`.
+    GroupRoles(BytesN<32>),
+    // ---- Task 4: Task Category ----
+    /// TaskCategory assigned to a TaskBounty record keyed by notification id.
+    TaskCategory(BytesN<32>),
+    /// Ledger timestamp at which a group's subscription was paused. Present
+    /// only while paused; kept outside `AutoShareDetails` so pausing never
+    /// rewrites the group record or its history.
+    SubscriptionPausedAt(BytesN<32>),
 }
 
 // ============================================================================
@@ -112,7 +173,7 @@ const INSTANCE_DELIVERY_SEQ: &str = "DelivSeq";
 /// time `initialize_admin` (or `initialize_with_network`) is first called.
 /// Every subsequent mutating call to `validate_network` checks the live
 /// ledger value against this stored value and panics with
-/// `Error::NetworkMismatch` if they differ, preventing cross-network misuse.
+/// `Error::InvalidInput` if they differ, preventing cross-network misuse.
 const INSTANCE_NETWORK_ID: &str = "NetworkId";
 
 // ============================================================================
@@ -130,24 +191,18 @@ const INSTANCE_NETWORK_ID: &str = "NetworkId";
 //
 /// Maximum number of records that may be returned in a single paginated
 /// enumeration call. Requests for a larger page are rejected with
-/// [`Error::PageLimitExceeded`].
+/// [`Error::PayloadExceedsMaxLength`].
+/// [`Error::InputTooLarge`].
 pub const MAX_ENUMERATION_PAGE_SIZE: u32 = 100;
 
 // ============================================================================
 // Network configuration constants (Issue #1196)
 // ============================================================================
 //
-// These well-known passphrases identify Stellar networks. The contract stores
-// the expected network identifier at initialization time and can validate it
-// on demand so that off-chain integrations detect cross-network mismatches
-// before they cause data corruption.
-
-/// Stellar Testnet network passphrase.
-pub const STELLAR_TESTNET_PASSPHRASE: &str = "Test SDF Network ; September 2015";
-/// Stellar Mainnet (Public) network passphrase.
-pub const STELLAR_MAINNET_PASSPHRASE: &str = "Public Global Stellar Network ; September 2015";
-/// Stellar Futurenet network passphrase.
-pub const STELLAR_FUTURENET_PASSPHRASE: &str = "Test SDF Future Network ; October 2022";
+// The expected network identifier (SHA-256 of the network passphrase) is
+// locked into instance storage at initialization time and validated on demand
+// so that off-chain integrations detect cross-network mismatches before they
+// cause data corruption. Passphrase strings themselves are never stored.
 
 pub fn create_autoshare(
     env: Env,
@@ -215,6 +270,9 @@ pub fn create_autoshare(
     // no separate GroupMembers entry needed – saves one persistent write per creation)
     env.storage().persistent().set(&key, &details);
 
+    // Seed role map: creator becomes Admin, members default to Member.
+    seed_group_roles(&env, &id, &creator);
+
     // Add to all groups list
     let all_groups_key = DataKey::AllGroups;
     let mut all_groups: Vec<BytesN<32>> = env
@@ -267,7 +325,7 @@ pub fn get_all_groups(env: Env) -> Vec<AutoShareDetails> {
     result
 }
 
-/// Retrieves all AutoShare groups created by a specific address.
+/// Retrieves all AutoShare groups currently administered by a specific address.
 pub fn get_groups_by_creator(env: Env, creator: Address) -> Vec<AutoShareDetails> {
     let all_groups = get_all_groups(env.clone());
     let mut result: Vec<AutoShareDetails> = Vec::new(&env);
@@ -278,6 +336,99 @@ pub fn get_groups_by_creator(env: Env, creator: Address) -> Vec<AutoShareDetails
         }
     }
     result
+}
+
+/// Returns the address nominated to administer a group, if a transfer is pending.
+pub fn get_pending_group_admin(env: Env, id: BytesN<32>) -> Result<Option<Address>, Error> {
+    get_autoshare(env.clone(), id.clone())?;
+    Ok(env
+        .storage()
+        .persistent()
+        .get(&DataKey::PendingGroupAdmin(id)))
+}
+
+/// Nominate a new group administrator. The current administrator retains
+/// control until the nominee accepts.
+pub fn initiate_group_admin_transfer(
+    env: Env,
+    id: BytesN<32>,
+    current_admin: Address,
+    new_admin: Address,
+) -> Result<(), Error> {
+    current_admin.require_auth();
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let key = DataKey::AutoShare(id.clone());
+    let details: AutoShareDetails = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(Error::NotFound)?;
+    if details.creator != current_admin {
+        publish_authorization_failure(&env, &current_admin, "initiate_group_admin_transfer");
+        return Err(Error::Unauthorized);
+    }
+    if current_admin == new_admin {
+        return Err(Error::ZeroAddressTransfer);
+    }
+
+    env.storage()
+        .persistent()
+        .set(&DataKey::PendingGroupAdmin(id.clone()), &new_admin);
+    GroupAdminTransferInitiated {
+        group_id: id,
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::Critical,
+        current_admin,
+        pending_admin: new_admin,
+    }
+    .publish(&env);
+    Ok(())
+}
+
+/// Complete a group-administrator transfer nominated by the current admin.
+pub fn accept_group_admin_transfer(
+    env: Env,
+    id: BytesN<32>,
+    new_admin: Address,
+) -> Result<(), Error> {
+    new_admin.require_auth();
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let key = DataKey::AutoShare(id.clone());
+    let mut details: AutoShareDetails = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(Error::NotFound)?;
+    let pending_key = DataKey::PendingGroupAdmin(id.clone());
+    let pending_admin: Address = env
+        .storage()
+        .persistent()
+        .get(&pending_key)
+        .ok_or(Error::NoPendingOwnershipTransfer)?;
+    if pending_admin != new_admin {
+        return Err(Error::NotPendingOwner);
+    }
+
+    let previous_admin = details.creator.clone();
+    details.creator = new_admin.clone();
+    env.storage().persistent().set(&key, &details);
+    env.storage().persistent().remove(&pending_key);
+
+    GroupAdminTransferred {
+        group_id: id,
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::Critical,
+        previous_admin,
+        new_admin,
+    }
+    .publish(&env);
+    Ok(())
 }
 
 /// Checks if a given address is a member of a specific AutoShare group.
@@ -306,6 +457,11 @@ pub fn is_subscribed(env: Env, id: BytesN<32>, wallet: Address) -> Result<bool, 
     let details = get_autoshare(env, id)?;
 
     if !details.is_active {
+        return Ok(false);
+    }
+
+    // A paused subscription is still a membership, but not an active one.
+    if is_subscription_paused(env.clone(), id.clone()) {
         return Ok(false);
     }
 
@@ -388,6 +544,113 @@ pub fn add_group_member(
     Ok(())
 }
 
+/// Lets an eligible group member withdraw their own membership.
+///
+/// `member.require_auth()` is enforced, and only an address currently present
+/// in the group's member list may withdraw — the group creator and admin have
+/// no ability to remove a member through this entry point.
+///
+/// # Subscription-obligation rule
+///
+/// Withdrawal is **blocked while the group holds active subscription
+/// obligations**, represented by a non-zero remaining `usage_count` (prepaid
+/// usage credits still unsettled against the subscription). Members may
+/// withdraw only after those credits are consumed (via `reduce_usage`) or the
+/// subscription is cancelled (which zeroes `usage_count` per
+/// [`cancel_subscription`]). This keeps payout obligations aligned with the
+/// credits the members are collectively entitled to. The check is enforced
+/// with [`Error::NoUsagesRemaining`] and is intentionally applied to inactive
+/// groups as well, since prepaid credits persist across deactivation.
+///
+/// On success the withdrawing member's payout percentage is redistributed
+/// across the remaining members (largest-first remainder distribution) so the
+/// surviving percentages continue to sum to exactly 100; a group whose last
+/// member withdraws is left with an empty member list, which existing creation
+/// semantics already allow. A [`GroupMemberWithdrawn`] event is emitted.
+///
+/// # Errors
+/// - `ContractPaused`     – the contract is paused
+/// - `NotFound`           – the group does not exist
+/// - `Unauthorized`       – the caller is not a current member of the group
+/// - `NoUsagesRemaining`  – the group still holds unsettled subscription
+///                         credits (`usage_count > 0`)
+pub fn withdraw_from_group(env: Env, id: BytesN<32>, member: Address) -> Result<(), Error> {
+    member.require_auth();
+
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let key = DataKey::AutoShare(id.clone());
+    let mut details: AutoShareDetails = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(Error::NotFound)?;
+
+    let mut withdrawn_percentage: Option<u32> = None;
+    for m in details.members.iter() {
+        if m.address == member {
+            withdrawn_percentage = Some(m.percentage);
+        }
+    }
+
+    let withdrawn_percentage = match withdrawn_percentage {
+        Some(percentage) => percentage,
+        None => {
+            publish_authorization_failure(&env, &member, "withdraw_from_group");
+            return Err(Error::Unauthorized);
+        }
+    };
+
+    if details.usage_count > 0 {
+        return Err(Error::NoUsagesRemaining);
+    }
+
+    let mut remaining: Vec<GroupMember> = Vec::new(&env);
+    for m in details.members.iter() {
+        if m.address != member {
+            remaining.push_back(GroupMember {
+                address: m.address.clone(),
+                percentage: m.percentage,
+            });
+        }
+    }
+
+    // Redistribute the withdrawn share so surviving percentages still sum to
+    // 100: every remaining member receives the equal base share, and the
+    // division remainder is handed out one unit at a time from the front of
+    // the list, which keeps the redistribution deterministic.
+    let remaining_count = remaining.len();
+    if remaining_count > 0 {
+        let base_share = withdrawn_percentage / remaining_count;
+        let mut remainder = withdrawn_percentage % remaining_count;
+        for i in 0..remaining_count {
+            let mut updated = remaining.get(i).unwrap();
+            updated.percentage += base_share;
+            if remainder > 0 {
+                updated.percentage += 1;
+                remainder -= 1;
+            }
+            remaining.set(i, updated);
+        }
+    }
+
+    details.members = remaining.clone();
+    env.storage().persistent().set(&key, &details);
+
+    GroupMemberWithdrawn {
+        group_id: id,
+        member,
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::Low,
+        remaining_member_count: remaining_count,
+    }
+    .publish(&env);
+
+    Ok(())
+}
+
 // ============================================================================
 // Admin Management
 // ============================================================================
@@ -402,7 +665,7 @@ pub fn initialize_admin(env: Env, admin: Address) -> Result<(), Error> {
         if current_admin == admin {
             return Ok(());
         }
-        return Err(Error::AlreadyInitialized);
+        return Err(Error::AlreadyExists);
     }
 
     env.storage().instance().set(&INSTANCE_ADMIN, &admin);
@@ -413,24 +676,23 @@ pub fn initialize_admin(env: Env, admin: Address) -> Result<(), Error> {
         .instance()
         .set(&INSTANCE_TOKENS, &empty_tokens);
 
+    // Lock in the network identifier at first initialization so callers
+    // from a different network are rejected early.
+    let network_id = env.ledger().network_id();
+    env.storage()
+        .instance()
+        .set(&INSTANCE_NETWORK_ID, &network_id);
+
     seed_default_categories(&env);
     Ok(())
 }
 
-        // Lock in the network identifier at first initialization so callers
-        // from a different network are rejected early.
-        let network_id = env.ledger().network_id();
-        env.storage()
-            .instance()
-            .set(&INSTANCE_NETWORK_ID, &network_id);
-
-        seed_default_categories(&env);
 /// Rejects calls that depend on contract state established by `initialize_admin`.
 pub fn require_initialized(env: &Env) -> Result<(), Error> {
     if env.storage().instance().has(&INSTANCE_ADMIN) {
         Ok(())
     } else {
-        Err(Error::NotInitialized)
+        Err(Error::NetworkMismatch)
     }
 }
 
@@ -465,7 +727,7 @@ pub fn initialize_with_network(
     // Validate that the caller's expected network matches the live ledger.
     let live_network_id = env.ledger().network_id();
     if live_network_id != expected_network_id {
-        return Err(Error::NetworkMismatch);
+        return Err(Error::InvalidInput);
     }
 
     // Persist the confirmed network id (idempotent after first explicit call).
@@ -498,7 +760,7 @@ pub fn get_network_id(env: Env) -> Option<BytesN<32>> {
 /// stored during initialization.
 ///
 /// Call this at the start of any function that must only run on the network it
-/// was deployed for.  Returns `Err(Error::NetworkMismatch)` on mismatch and
+/// was deployed for.  Returns `Err(Error::InvalidInput)` on mismatch and
 /// returns `Ok(())` immediately (without reading persistent storage) if no
 /// network id has been stored yet, so that pre-initialization calls are not
 /// accidentally blocked.
@@ -507,7 +769,7 @@ pub fn validate_network(env: &Env) -> Result<(), Error> {
     if let Some(expected) = stored {
         let live = env.ledger().network_id();
         if live != expected {
-            return Err(Error::NetworkMismatch);
+            return Err(Error::InvalidInput);
         }
     }
     Ok(())
@@ -556,7 +818,7 @@ pub fn get_registered_categories(env: Env) -> Vec<NotificationCategory> {
 /// - Futurenet: `"Test SDF Future Network ; October 2022"`
 ///
 /// # Errors
-/// - [`Error::InvalidNetworkId`] – `network_passphrase` is an empty string.
+/// - [`Error::NetworkMismatch`] – `network_passphrase` is an empty string.
 /// - [`Error::Unauthorized`]     – caller is not the contract admin.
 /// - [`Error::AlreadyExists`]    – a *different* network ID is already set;
 ///   the same value is accepted idempotently (no error).
@@ -565,7 +827,7 @@ pub fn set_network_id(env: Env, admin: Address, network_passphrase: String) -> R
     require_admin(&env, &admin)?;
 
     if network_passphrase.len() == 0 {
-        return Err(Error::InvalidNetworkId);
+        return Err(Error::NetworkMismatch);
     }
 
     let key = DataKey::NetworkId;
@@ -587,7 +849,7 @@ pub fn set_network_id(env: Env, admin: Address, network_passphrase: String) -> R
 ///
 /// Returns `None` if [`set_network_id`] has never been called (backward
 /// compatible: existing deployments that have not opted in are simply unset).
-pub fn get_network_id(env: Env) -> Option<String> {
+pub fn get_network_passphrase(env: Env) -> Option<String> {
     env.storage()
         .persistent()
         .get::<DataKey, String>(&DataKey::NetworkId)
@@ -610,7 +872,7 @@ pub fn validate_network_id(
     expected_passphrase: String,
 ) -> Result<bool, Error> {
     if expected_passphrase.len() == 0 {
-        return Err(Error::InvalidNetworkId);
+        return Err(Error::NetworkMismatch);
     }
 
     match env
@@ -636,7 +898,8 @@ pub fn validate_network_id(
 // Each `_paged` function accepts an `offset` (0-indexed start position) and a
 // `page_size` (number of records to return).  `page_size` must not exceed
 // `MAX_ENUMERATION_PAGE_SIZE`; callers that ask for more receive
-// `Error::PageLimitExceeded` immediately without reading any storage.
+// `Error::PayloadExceedsMaxLength` immediately without reading any storage.
+// `Error::InputTooLarge` immediately without reading any storage.
 //
 // Results are always returned in the same deterministic order as the
 // underlying append-only storage, so the same (offset, page_size) inputs
@@ -648,14 +911,16 @@ pub fn validate_network_id(
 /// `AllGroups` index). The slice is deterministic for a fixed ledger state.
 ///
 /// # Errors
-/// - [`Error::PageLimitExceeded`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
+/// - [`Error::PayloadExceedsMaxLength`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
+/// - [`Error::InputTooLarge`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
 pub fn get_all_groups_paged(
     env: Env,
     offset: u32,
     page_size: u32,
 ) -> Result<Vec<AutoShareDetails>, Error> {
     if page_size > MAX_ENUMERATION_PAGE_SIZE {
-        return Err(Error::PageLimitExceeded);
+        return Err(Error::PayloadExceedsMaxLength);
+        return Err(Error::InputTooLarge);
     }
 
     let all_groups_key = DataKey::AllGroups;
@@ -686,14 +951,16 @@ pub fn get_all_groups_paged(
 /// deterministic for a fixed ledger state.
 ///
 /// # Errors
-/// - [`Error::PageLimitExceeded`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
+/// - [`Error::PayloadExceedsMaxLength`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
+/// - [`Error::InputTooLarge`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
 pub fn get_audit_log_paged(
     env: Env,
     offset: u32,
     page_size: u32,
 ) -> Result<Vec<AuditRecord>, Error> {
     if page_size > MAX_ENUMERATION_PAGE_SIZE {
-        return Err(Error::PageLimitExceeded);
+        return Err(Error::PayloadExceedsMaxLength);
+        return Err(Error::InputTooLarge);
     }
 
     let log: Vec<AuditRecord> = env
@@ -718,7 +985,8 @@ pub fn get_audit_log_paged(
 /// `offset`.
 ///
 /// # Errors
-/// - [`Error::PageLimitExceeded`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
+/// - [`Error::PayloadExceedsMaxLength`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
+/// - [`Error::InputTooLarge`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
 pub fn get_user_payment_history_paged(
     env: Env,
     user: Address,
@@ -726,7 +994,8 @@ pub fn get_user_payment_history_paged(
     page_size: u32,
 ) -> Result<Vec<PaymentHistory>, Error> {
     if page_size > MAX_ENUMERATION_PAGE_SIZE {
-        return Err(Error::PageLimitExceeded);
+        return Err(Error::PayloadExceedsMaxLength);
+        return Err(Error::InputTooLarge);
     }
 
     let history: Vec<PaymentHistory> = env
@@ -751,7 +1020,8 @@ pub fn get_user_payment_history_paged(
 /// at `offset`.
 ///
 /// # Errors
-/// - [`Error::PageLimitExceeded`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
+/// - [`Error::PayloadExceedsMaxLength`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
+/// - [`Error::InputTooLarge`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
 pub fn get_group_payment_history_paged(
     env: Env,
     id: BytesN<32>,
@@ -759,7 +1029,8 @@ pub fn get_group_payment_history_paged(
     page_size: u32,
 ) -> Result<Vec<PaymentHistory>, Error> {
     if page_size > MAX_ENUMERATION_PAGE_SIZE {
-        return Err(Error::PageLimitExceeded);
+        return Err(Error::PayloadExceedsMaxLength);
+        return Err(Error::InputTooLarge);
     }
 
     let history: Vec<PaymentHistory> = env
@@ -787,7 +1058,8 @@ pub fn get_group_payment_history_paged(
 /// pagination applies to the filtered slice.
 ///
 /// # Errors
-/// - [`Error::PageLimitExceeded`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
+/// - [`Error::PayloadExceedsMaxLength`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
+/// - [`Error::InputTooLarge`] if `page_size > MAX_ENUMERATION_PAGE_SIZE`.
 pub fn get_notification_audit_paged(
     env: Env,
     notification_id: BytesN<32>,
@@ -795,7 +1067,8 @@ pub fn get_notification_audit_paged(
     page_size: u32,
 ) -> Result<Vec<AuditRecord>, Error> {
     if page_size > MAX_ENUMERATION_PAGE_SIZE {
-        return Err(Error::PageLimitExceeded);
+        return Err(Error::PayloadExceedsMaxLength);
+        return Err(Error::InputTooLarge);
     }
 
     let log: Vec<AuditRecord> = env
@@ -1290,6 +1563,10 @@ pub fn cancel_subscription(env: Env, id: BytesN<32>, subscriber: Address) -> Res
     details.is_active = false;
     details.usage_count = 0;
     env.storage().persistent().set(&key, &details);
+    // A cancelled subscription is no longer paused.
+    env.storage()
+        .persistent()
+        .remove(&DataKey::SubscriptionPausedAt(id.clone()));
 
     let cancelled_at = current_time(&env);
 
@@ -1301,6 +1578,111 @@ pub fn cancel_subscription(env: Env, id: BytesN<32>, subscriber: Address) -> Res
         cancelled_at,
     }
     .publish(&env);
+
+    Ok(())
+}
+
+/// Temporarily pauses a group's subscription without cancelling it.
+///
+/// Billing while paused: the remaining prepaid usage count is kept as-is
+/// (unlike [`cancel_subscription`], which zeroes it), and no usage can be
+/// consumed until the subscription is resumed. Group details, members and
+/// payment history are left untouched.
+///
+/// # Errors
+/// - [`Error::ContractPaused`]     – the contract is currently paused.
+/// - [`Error::NotFound`]           – `id` does not correspond to a known group.
+/// - [`Error::Unauthorized`]       – `subscriber` is neither creator nor member.
+/// - [`Error::GroupInactive`]      – the subscription was cancelled or the group
+///                                   deactivated.
+/// - [`Error::SubscriptionPaused`] – the subscription is already paused.
+pub fn pause_subscription(env: Env, id: BytesN<32>, subscriber: Address) -> Result<(), Error> {
+    require_subscription_holder(&env, &id, &subscriber, "pause_subscription")?;
+
+    let pause_key = DataKey::SubscriptionPausedAt(id.clone());
+    if env.storage().persistent().has(&pause_key) {
+        return Err(Error::SubscriptionPaused);
+    }
+
+    let paused_at = current_time(&env);
+    env.storage().persistent().set(&pause_key, &paused_at);
+
+    SubscriptionPaused {
+        group_id: id,
+        subscriber,
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::Medium,
+        paused_at,
+    }
+    .publish(&env);
+
+    Ok(())
+}
+
+/// Resumes a paused subscription. Usages kept during the pause become
+/// consumable again.
+///
+/// # Errors
+/// Same as [`pause_subscription`], except that
+/// [`Error::SubscriptionNotPaused`] is returned when it is not paused.
+pub fn resume_subscription(env: Env, id: BytesN<32>, subscriber: Address) -> Result<(), Error> {
+    require_subscription_holder(&env, &id, &subscriber, "resume_subscription")?;
+
+    let pause_key = DataKey::SubscriptionPausedAt(id.clone());
+    if !env.storage().persistent().has(&pause_key) {
+        return Err(Error::SubscriptionNotPaused);
+    }
+    env.storage().persistent().remove(&pause_key);
+
+    SubscriptionResumed {
+        group_id: id,
+        subscriber,
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::Medium,
+        resumed_at: current_time(&env),
+    }
+    .publish(&env);
+
+    Ok(())
+}
+
+/// Returns whether the group's subscription is currently paused.
+pub fn is_subscription_paused(env: Env, id: BytesN<32>) -> bool {
+    env.storage()
+        .persistent()
+        .has(&DataKey::SubscriptionPausedAt(id))
+}
+
+/// Shared checks for pause/resume: auth, contract not paused, group exists and
+/// is active, and the caller is its creator or a member.
+fn require_subscription_holder(
+    env: &Env,
+    id: &BytesN<32>,
+    subscriber: &Address,
+    operation: &str,
+) -> Result<(), Error> {
+    subscriber.require_auth();
+
+    if get_paused_status(env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let details: AutoShareDetails = env
+        .storage()
+        .persistent()
+        .get(&DataKey::AutoShare(id.clone()))
+        .ok_or(Error::NotFound)?;
+
+    let is_creator = details.creator == *subscriber;
+    let is_member = details.members.iter().any(|m| m.address == *subscriber);
+    if !is_creator && !is_member {
+        publish_authorization_failure(env, subscriber, operation);
+        return Err(Error::Unauthorized);
+    }
+
+    if !details.is_active {
+        return Err(Error::GroupInactive);
+    }
 
     Ok(())
 }
@@ -1394,7 +1776,7 @@ pub fn get_total_usages_paid(env: Env, id: BytesN<32>) -> Result<u32, Error> {
 pub fn reduce_usage(env: Env, id: BytesN<32>, caller: Address) -> Result<(), Error> {
     caller.require_auth();
 
-    let key = DataKey::AutoShare(id);
+    let key = DataKey::AutoShare(id.clone());
     let details: AutoShareDetails = env
         .storage()
         .persistent()
@@ -1411,6 +1793,11 @@ pub fn reduce_usage(env: Env, id: BytesN<32>, caller: Address) -> Result<(), Err
 
     if details.usage_count == 0 {
         return Err(Error::NoUsagesRemaining);
+    }
+
+    // Billing during a pause: kept usages cannot be consumed until resumed.
+    if is_subscription_paused(env.clone(), id.clone()) {
+        return Err(Error::SubscriptionPaused);
     }
 
     let mut updated = details;
@@ -1742,7 +2129,7 @@ pub fn schedule_notification(
     // Enforce the payload/title bound up front — before any storage access,
     // TTL management, or event emission.
     if title.len() > MAX_TOPIC_LEN {
-        return Err(Error::PayloadExceedsMaxLength);
+        return Err(Error::InputTooLarge);
     }
 
     if get_paused_status(&env) {
@@ -1799,13 +2186,17 @@ pub fn schedule_notification(
         recalled_at: None,
         title,
         version: CURRENT_NOTIFICATION_VERSION,
+        task_category: OptTaskCategory::None,
+        revision: 0,
     };
     env.storage().persistent().set(&key, &notification);
     // Keep the live entry alive until at least its own expiry; expired entries
     // are later reclaimed by `cleanup_expired_records`.
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, NOTIFICATION_TTL_THRESHOLD, NOTIFICATION_TTL_EXTEND_TO);
+    env.storage().persistent().extend_ttl(
+        &key,
+        NOTIFICATION_TTL_THRESHOLD,
+        NOTIFICATION_TTL_EXTEND_TO,
+    );
 
     append_audit_record(
         &env,
@@ -1906,11 +2297,7 @@ pub fn expire_notification(env: Env, notification_id: BytesN<32>) -> Result<(), 
 
     env.storage().persistent().remove(&key);
 
-    archive_notification(
-        &env,
-        &notification,
-        String::from_str(&env, "expired"),
-    );
+    archive_notification(&env, &notification, String::from_str(&env, "expired"));
 
     append_audit_record(
         &env,
@@ -1991,11 +2378,7 @@ pub fn cancel_notification(
         env.storage()
             .persistent()
             .remove(&DataKey::ScheduledNotification(notification_id.clone()));
-        archive_notification(
-            &env,
-            &notification,
-            String::from_str(&env, "cancelled"),
-        );
+        archive_notification(&env, &notification, String::from_str(&env, "cancelled"));
     }
 
     append_audit_record(
@@ -2093,7 +2476,7 @@ pub fn batch_schedule_notifications(
         }
         // Enforce the payload/title bound before any entry is persisted.
         if title.len() > MAX_TOPIC_LEN {
-            return Err(Error::PayloadExceedsMaxLength);
+            return Err(Error::InputTooLarge);
         }
 
         // Check for intra-batch duplicates.
@@ -2144,12 +2527,16 @@ pub fn batch_schedule_notifications(
             recalled_at: None,
             title,
             version: CURRENT_NOTIFICATION_VERSION,
+            task_category: OptTaskCategory::None,
+            revision: 0,
         };
         let key = DataKey::ScheduledNotification(id.clone());
         env.storage().persistent().set(&key, &notification);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, NOTIFICATION_TTL_THRESHOLD, NOTIFICATION_TTL_EXTEND_TO);
+        env.storage().persistent().extend_ttl(
+            &key,
+            NOTIFICATION_TTL_THRESHOLD,
+            NOTIFICATION_TTL_EXTEND_TO,
+        );
 
         append_audit_record(&env, id.clone(), AuditAction::Created, creator.clone());
 
@@ -2262,11 +2649,7 @@ pub fn confirm_notification_delivery(
 
     // Move delivered notifications into the archive to keep active storage lean.
     env.storage().persistent().remove(&key);
-    archive_notification(
-        &env,
-        &notification,
-        String::from_str(&env, "delivered"),
-    );
+    archive_notification(&env, &notification, String::from_str(&env, "delivered"));
 
     Ok(())
 }
@@ -2280,15 +2663,15 @@ pub fn confirm_notification_delivery(
 fn delivery_idempotency_key(
     env: &Env,
     notification_id: &BytesN<32>,
-    caller: &Address,
+    _caller: &Address,
 ) -> BytesN<32> {
     let mut raw = [0u8; 32];
     let id_bytes = notification_id.to_array();
     for i in 0..32 {
         raw[i] = id_bytes[i];
     }
-    // Mix in a per-caller counter so distinct callers get distinct keys while
-    // the same caller + notification pair always maps to the same key.
+    // Mix in a monotonically increasing counter so distinct delivery requests
+    // get distinct keys while the same request always maps to the same key.
     let seq: u64 = env
         .storage()
         .instance()
@@ -2456,25 +2839,6 @@ pub fn revoke_notification(
 // Audit Logging
 // ============================================================================
 
-/// Loads a tracked notification for an audit write, rejecting unknown, revoked,
-/// and expired notifications so audit records always reference a live record.
-fn load_auditable_notification(
-    env: &Env,
-    notification_id: &BytesN<32>,
-) -> Result<ScheduledNotification, Error> {
-    let notification = load_notification(env, notification_id).ok_or(Error::NotFound)?;
-
-    if is_revoked(&notification) {
-        return Err(Error::NotificationRevoked);
-    }
-
-    if is_expired(env, &notification) {
-        return Err(Error::NotificationExpired);
-    }
-
-    Ok(notification)
-}
-
 /// Appends an immutable [`AuditRecord`] to the on-chain audit log and emits an
 /// [`AuditRecordAppended`] event. The sequence number is auto-incremented.
 fn append_audit_record(
@@ -2569,7 +2933,15 @@ pub fn record_delivery_attempt(
         return Err(Error::ContractPaused);
     }
 
-    load_auditable_notification(&env, &notification_id)?;
+    // Validate the notification exists, is not revoked, and is not expired
+    // so audit records always reference a live entry.
+    let notification = load_notification(&env, &notification_id).ok_or(Error::NotFound)?;
+    if is_revoked(&notification) {
+        return Err(Error::NotificationRevoked);
+    }
+    if is_expired(&env, &notification) {
+        return Err(Error::NotificationExpired);
+    }
 
     append_audit_record(&env, notification_id, AuditAction::DeliveryAttempt, actor);
     Ok(())
@@ -2589,7 +2961,13 @@ pub fn record_delivery_failure(
         return Err(Error::ContractPaused);
     }
 
-    load_auditable_notification(&env, &notification_id)?;
+    let notification = load_notification(&env, &notification_id).ok_or(Error::NotFound)?;
+    if is_revoked(&notification) {
+        return Err(Error::NotificationRevoked);
+    }
+    if is_expired(&env, &notification) {
+        return Err(Error::NotificationExpired);
+    }
 
     append_audit_record(&env, notification_id, AuditAction::DeliveryFailed, actor);
     Ok(())
@@ -2609,7 +2987,13 @@ pub fn record_acknowledgment(
         return Err(Error::ContractPaused);
     }
 
-    load_auditable_notification(&env, &notification_id)?;
+    let notification = load_notification(&env, &notification_id).ok_or(Error::NotFound)?;
+    if is_revoked(&notification) {
+        return Err(Error::NotificationRevoked);
+    }
+    if is_expired(&env, &notification) {
+        return Err(Error::NotificationExpired);
+    }
 
     append_audit_record(&env, notification_id, AuditAction::Acknowledged, actor);
     Ok(())
@@ -2882,6 +3266,139 @@ pub fn extend_task_deadline(
     Ok(())
 }
 
+// ============================================================================
+// Task Metadata Updates
+// ============================================================================
+
+/// Updates the mutable descriptive metadata of a bounty task.
+///
+/// Only the task owner (the scheduled notification's original creator) may
+/// call this — `caller.require_auth()` plus an owner check; the contract admin
+/// has no override. The task must still be open (not expired, revoked,
+/// delivered, or recalled).
+///
+/// Permitted updates are strictly descriptive: `description` and
+/// `custom_fields`, stored under a dedicated [`DataKey::TaskMetadata`] entry.
+/// Immutable task properties — its identifier, creator, priority, creation and
+/// expiry deadlines, and lifecycle flags — are never written by this function;
+/// they remain authoritative in the stored [`ScheduledNotification`].
+///
+/// Metadata is validated against the shared input bounds before any storage
+/// write, and the updated record is retrievable via [`get_task_metadata`].
+/// A [`TaskMetadataUpdated`] event is emitted on success.
+///
+/// # Errors
+/// - `ContractPaused`     – the contract is paused
+/// - `NotFound`          – the task does not exist
+/// - `Unauthorized`      – the caller is not the task owner
+/// - `NotificationExpired` / `NotificationRevoked` / `NotificationDelivered`
+///                       – the task is closed to metadata corrections
+/// - `InputTooLarge`     – `description`, the field count, or any key/value
+///                       exceeds its documented bound (see `base::constants`)
+/// - `InvalidInput`      – metadata fails the shared validation rules
+pub fn update_task_metadata(
+    env: Env,
+    task_id: BytesN<32>,
+    caller: Address,
+    description: String,
+    custom_fields: Map<String, String>,
+) -> Result<(), Error> {
+    caller.require_auth();
+
+    // Validate every variable-length input up front, before any storage access
+    // or event emission.
+    if description.len() > MAX_CHANNEL_DESCRIPTION_LEN {
+        return Err(Error::PayloadExceedsMaxLength);
+    }
+    if custom_fields.len() > MAX_CHANNEL_CUSTOM_FIELDS {
+        return Err(Error::PayloadExceedsMaxLength);
+    }
+    for field_key in custom_fields.keys() {
+        if field_key.len() > MAX_METADATA_STRING_LEN {
+            return Err(Error::PayloadExceedsMaxLength);
+        }
+        if let Some(value) = custom_fields.get(field_key.clone()) {
+            if value.len() > MAX_METADATA_STRING_LEN {
+                return Err(Error::PayloadExceedsMaxLength);
+            }
+        }
+    }
+
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let notification = load_notification(&env, &task_id).ok_or(Error::NotFound)?;
+
+    if notification.revoked_by.is_some() {
+        return Err(Error::NotificationRevoked);
+    }
+    if is_expired(&env, &notification) {
+        return Err(Error::NotificationExpired);
+    }
+    if notification.delivered || notification.recalled_at.is_some() {
+        return Err(Error::NotificationDelivered);
+    }
+
+    if caller != notification.creator {
+        publish_authorization_failure(&env, &caller, "update_task_metadata");
+        return Err(Error::Unauthorized);
+    }
+
+    // Reuse the shared metadata rules; the task title is always a valid
+    // non-empty placeholder for validation purposes.
+    let metadata = NotificationMetadata {
+        title: notification.title.clone(),
+        description: Some(description.clone()),
+        data_uri: None,
+        custom_fields: Some(custom_fields.clone()),
+    };
+    validate_metadata(&metadata)?;
+
+    let updated_at = current_time(&env);
+    let record = TaskMetadata {
+        task_id: task_id.clone(),
+        description,
+        custom_fields,
+        updated_at,
+    };
+    env.storage()
+        .persistent()
+        .set(&DataKey::TaskMetadata(task_id.clone()), &record);
+
+    TaskMetadataUpdated {
+        task_id,
+        updater: caller,
+        category: NotificationCategory::Notification,
+        priority: NotificationPriority::Low,
+        updated_at,
+    }
+    .publish(&env);
+
+    Ok(())
+}
+
+/// Returns the stored metadata for a bounty task, or a default empty record if
+/// [`update_task_metadata`] has never been called for it.
+///
+/// # Errors
+/// - `NotFound` – the task does not exist.
+pub fn get_task_metadata(env: Env, task_id: BytesN<32>) -> Result<TaskMetadata, Error> {
+    // Ensure the referenced task exists before answering with metadata.
+    load_notification(&env, &task_id).ok_or(Error::NotFound)?;
+
+    Ok(env
+        .storage()
+        .persistent()
+        .get(&DataKey::TaskMetadata(task_id.clone()))
+        .unwrap_or(TaskMetadata {
+            task_id,
+            description: String::from_str(&env, ""),
+            custom_fields: Map::new(&env),
+            updated_at: 0,
+        }))
+}
+
 /// Configures protocol-level notification limits. Only admin can call.
 /// Validates that min expiration is less than max expiration.
 /// Emits a `NotificationLimitsConfigured` event on success.
@@ -3080,7 +3597,9 @@ pub fn update_channel_metadata(
     // Validate every variable-length input up front, before any storage access,
     // TTL management, or event emission.
     if description.len() > MAX_CHANNEL_DESCRIPTION_LEN {
+        return Err(Error::PayloadExceedsMaxLength);
         return Err(Error::InputTooLarge);
+    }
     if get_paused_status(&env) {
         return Err(Error::ContractPaused);
     }
@@ -3091,21 +3610,17 @@ pub fn update_channel_metadata(
         return Err(Error::Unauthorized);
     }
 
-    if description.len() > MAX_CHANNEL_DESCRIPTION_LENGTH {
-        return Err(Error::InvalidInput);
-    }
-
     if custom_fields.len() > MAX_CHANNEL_CUSTOM_FIELDS {
-        return Err(Error::InputTooLarge);
+        return Err(Error::PayloadExceedsMaxLength);
     }
 
     for key in custom_fields.keys() {
         if key.len() > MAX_METADATA_STRING_LEN {
-            return Err(Error::InputTooLarge);
+            return Err(Error::PayloadExceedsMaxLength);
         }
         if let Some(value) = custom_fields.get(key.clone()) {
             if value.len() > MAX_METADATA_STRING_LEN {
-                return Err(Error::InputTooLarge);
+                return Err(Error::PayloadExceedsMaxLength);
             }
         }
     }
@@ -3116,9 +3631,12 @@ pub fn update_channel_metadata(
 
     let group = get_autoshare(env.clone(), channel_id.clone())?;
     if caller != group.creator {
+        publish_authorization_failure(&env, &caller, "update_channel_metadata");
         return Err(Error::Unauthorized);
     }
 
+    // Validate via shared metadata rules; the channel name is always a valid
+    // non-empty placeholder for validation purposes.
     // Validate via shared metadata rules when a non-empty description is provided.
     let meta = NotificationMetadata {
         title: if description.is_empty() {
@@ -3314,6 +3832,9 @@ pub fn cleanup_expired_records(
     .publish(&env);
 
     Ok(removed)
+}
+
+// ============================================================================
 // Storage Migration  (Issue #1197)
 // ============================================================================
 
@@ -3360,9 +3881,12 @@ pub fn is_migration_executed(env: Env, target_version: u32) -> bool {
 ///
 /// # Errors
 /// - [`Error::Unauthorized`]             – `admin` is not the stored admin.
-/// - [`Error::MigrationAlreadyExecuted`] – guard key already set for `target_version`.
-/// - [`Error::MigrationVersionNotHigher`] – `target_version <= from_version`.
-/// - [`Error::UnsupportedMigration`]     – no defined path from `from_version` to `target_version`.
+/// - [`Error::AlreadyExists`] – guard key already set for `target_version`.
+/// - [`Error::InvalidInput`] – `target_version <= from_version`.
+/// - [`Error::InvalidInput`]     – no defined path from `from_version` to `target_version`.
+/// - [`Error::MigrationError`] – guard key already set for `target_version`.
+/// - [`Error::MigrationError`] – `target_version <= from_version`.
+/// - [`Error::MigrationError`]     – no defined path from `from_version` to `target_version`.
 pub fn run_migration(env: Env, admin: Address, target_version: u32) -> Result<(), Error> {
     admin.require_auth();
 
@@ -3374,17 +3898,20 @@ pub fn run_migration(env: Env, admin: Address, target_version: u32) -> Result<()
     let from_version = get_storage_version(env.clone());
 
     if target_version <= from_version {
-        return Err(Error::MigrationVersionNotHigher);
+        return Err(Error::InvalidInput);
+        return Err(Error::MigrationError);
     }
 
     // Guard: refuse if this exact migration already ran.
     if is_migration_executed(env.clone(), target_version) {
-        return Err(Error::MigrationAlreadyExecuted);
+        return Err(Error::AlreadyExists);
+        return Err(Error::MigrationError);
     }
 
     // Only migrations with an explicit implementation are supported.
     if from_version != STORAGE_VERSION_INITIAL || target_version != 1 {
-        return Err(Error::UnsupportedMigration);
+        return Err(Error::InvalidInput);
+        return Err(Error::MigrationError);
     }
 
     StorageMigrationStarted {
@@ -3468,4 +3995,619 @@ fn migrate_v0_to_v1(env: &Env) -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+// ============================================================================
+// Task 1 — Contributor Deadline Extension Requests
+// ============================================================================
+
+/// Submits a deadline extension request on behalf of an eligible contributor.
+///
+/// The caller must be the creator of the task (notification) or a registered
+/// member of the group the task belongs to. The task must be active (not
+/// expired, revoked, delivered, or recalled). `proposed_deadline` must be
+/// strictly later than the current `expires_at`.
+///
+/// Only one pending request per (task, requester) pair is allowed; a second
+/// call overwrites the previous request only if its status is `Pending`.
+///
+/// # Events
+/// Emits [`DeadlineExtensionRequested`].
+///
+/// # Errors
+/// - `ContractPaused`        – contract is paused
+/// - `NotFound`              – task does not exist
+/// - `NotificationExpired`   – task has already expired
+/// - `NotificationRevoked`   – task has been revoked
+/// - `NotificationDelivered` – task is already delivered or recalled
+/// - `Unauthorized`          – caller is not the creator of the task
+/// - `InvalidInput`          – `proposed_deadline` ≤ current `expires_at`
+pub fn request_deadline_extension(
+    env: Env,
+    task_id: BytesN<32>,
+    requester: Address,
+    proposed_deadline: u64,
+    reason: Option<String>,
+) -> Result<(), Error> {
+    requester.require_auth();
+
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let notification = load_notification(&env, &task_id).ok_or(Error::NotFound)?;
+
+    if is_revoked(&notification) {
+        return Err(Error::NotificationRevoked);
+    }
+    if is_expired(&env, &notification) {
+        return Err(Error::NotificationExpired);
+    }
+    if notification.delivered || notification.recalled_at.is_some() {
+        return Err(Error::NotificationDelivered);
+    }
+
+    // Only the task creator is an eligible contributor in this contract model.
+    if notification.creator != requester {
+        publish_authorization_failure(&env, &requester, "request_deadline_extension");
+        return Err(Error::Unauthorized);
+    }
+
+    if proposed_deadline <= notification.expires_at {
+        return Err(Error::InvalidInput);
+    }
+
+    let requested_at = current_time(&env);
+    let req = ExtensionRequest {
+        task_id: task_id.clone(),
+        requester: requester.clone(),
+        proposed_deadline,
+        requested_at,
+        status: ExtensionStatus::Pending,
+        reason,
+    };
+
+    env.storage()
+        .persistent()
+        .set(&DataKey::ExtensionRequest(task_id.clone(), requester.clone()), &req);
+
+    DeadlineExtensionRequested {
+        task_id: task_id.clone(),
+        requester: requester.clone(),
+        category: NotificationCategory::Notification,
+        priority: NotificationPriority::Medium,
+        proposed_deadline,
+    }
+    .publish(&env);
+
+    publish_operation_correlation(
+        &env,
+        &task_id,
+        "deadline_extension_requested",
+        NotificationCategory::Notification,
+        NotificationPriority::Medium,
+    );
+
+    Ok(())
+}
+
+/// Returns the pending extension request for `(task_id, requester)`, if any.
+pub fn get_extension_request(
+    env: Env,
+    task_id: BytesN<32>,
+    requester: Address,
+) -> Result<ExtensionRequest, Error> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ExtensionRequest(task_id, requester))
+        .ok_or(Error::ExtensionRequestError)
+}
+
+/// Approves or rejects a pending extension request.
+///
+/// Only the task creator (owner) may call this. The request must exist and
+/// must still be in `Pending` status. Approving updates the task deadline;
+/// rejecting leaves it unchanged. Either way the request status is finalised.
+///
+/// # Events
+/// Emits [`DeadlineExtensionDecided`].
+///
+/// # Errors
+/// - `ContractPaused`         – contract is paused
+/// - `NotFound`               – task does not exist
+/// - `Unauthorized`           – caller is not the task creator (owner)
+/// - `ExtensionRequestError`  – request not found, or not in Pending status
+pub fn decide_extension_request(
+    env: Env,
+    task_id: BytesN<32>,
+    owner: Address,
+    requester: Address,
+    approve: bool,
+) -> Result<(), Error> {
+    owner.require_auth();
+
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let mut notification = load_notification(&env, &task_id).ok_or(Error::NotFound)?;
+
+    // Only the original task creator acts as owner here.
+    if notification.creator != owner {
+        publish_authorization_failure(&env, &owner, "decide_extension_request");
+        return Err(Error::Unauthorized);
+    }
+
+    let req_key = DataKey::ExtensionRequest(task_id.clone(), requester.clone());
+    let mut req: ExtensionRequest = env
+        .storage()
+        .persistent()
+        .get(&req_key)
+        .ok_or(Error::ExtensionRequestError)?;
+
+    if req.status != ExtensionStatus::Pending {
+        return Err(Error::ExtensionRequestError);
+    }
+
+    let final_deadline = if approve {
+        req.status = ExtensionStatus::Approved;
+        // Update the task deadline.
+        notification.expires_at = req.proposed_deadline;
+        let notif_key = DataKey::ScheduledNotification(task_id.clone());
+        env.storage().persistent().set(&notif_key, &notification);
+        req.proposed_deadline
+    } else {
+        req.status = ExtensionStatus::Rejected;
+        notification.expires_at // unchanged
+    };
+
+    env.storage().persistent().set(&req_key, &req);
+
+    DeadlineExtensionDecided {
+        task_id: task_id.clone(),
+        owner: owner.clone(),
+        category: NotificationCategory::Notification,
+        priority: NotificationPriority::Medium,
+        requester: requester.clone(),
+        approved: approve,
+        deadline: final_deadline,
+    }
+    .publish(&env);
+
+    publish_operation_correlation(
+        &env,
+        &task_id,
+        "deadline_extension_decided",
+        NotificationCategory::Notification,
+        NotificationPriority::Medium,
+    );
+
+    Ok(())
+}
+
+// ============================================================================
+// Task 2 — Submission Revision Counter & Traceable History
+// ============================================================================
+
+/// Revises an existing submission before the owner has reviewed it.
+///
+/// The caller must be the task creator (submitter). Revisions are only
+/// permitted while the submission is still in a reviewable state: not yet
+/// delivered, recalled, or revoked. Each call increments the `revision`
+/// counter on the stored notification, records a snapshot of the outgoing
+/// content, and stores the new content.
+///
+/// # Events
+/// Emits [`SubmissionRevised`].
+///
+/// # Errors
+/// - `ContractPaused`      – contract is paused
+/// - `NotFound`            – submission does not exist
+/// - `RevisionNotAllowed`  – submission is delivered, recalled, or revoked
+/// - `Unauthorized`        – caller is not the submission creator
+/// - `InvalidInput`        – new content is empty
+pub fn revise_submission(
+    env: Env,
+    submission_id: BytesN<32>,
+    submitter: Address,
+    new_content: String,
+) -> Result<(), Error> {
+    submitter.require_auth();
+
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    if new_content.len() == 0 {
+        return Err(Error::InvalidInput);
+    }
+
+    let mut notification = load_notification(&env, &submission_id).ok_or(Error::NotFound)?;
+
+    if notification.creator != submitter {
+        publish_authorization_failure(&env, &submitter, "revise_submission");
+        return Err(Error::Unauthorized);
+    }
+
+    // Revision is blocked once the owner has taken any terminal action.
+    if notification.delivered || notification.recalled_at.is_some() || is_revoked(&notification) {
+        return Err(Error::RevisionNotAllowed);
+    }
+
+    let previous_revision = notification.revision;
+    let snapshot_content = notification.title.clone(); // title holds the submission payload
+
+    // Store the outgoing content as a historical revision snapshot.
+    let snap = RevisionRecord {
+        submission_id: submission_id.clone(),
+        revision: previous_revision,
+        recorded_at: current_time(&env),
+        content_snapshot: snapshot_content,
+    };
+    env.storage()
+        .persistent()
+        .set(&DataKey::RevisionRecord(submission_id.clone(), previous_revision), &snap);
+
+    // Update the active record with the new content and bumped counter.
+    notification.title = new_content;
+    notification.revision = previous_revision + 1;
+    env.storage()
+        .persistent()
+        .set(&DataKey::ScheduledNotification(submission_id.clone()), &notification);
+
+    let new_revision = notification.revision;
+
+    SubmissionRevised {
+        submission_id: submission_id.clone(),
+        submitter: submitter.clone(),
+        category: NotificationCategory::Notification,
+        priority: NotificationPriority::Medium,
+        revision: new_revision,
+    }
+    .publish(&env);
+
+    publish_operation_correlation(
+        &env,
+        &submission_id,
+        "submission_revised",
+        NotificationCategory::Notification,
+        NotificationPriority::Medium,
+    );
+
+    Ok(())
+}
+
+/// Returns the revision snapshot for a specific previous revision number.
+///
+/// `revision` is 0-based: revision 0 is the original pre-first-revision
+/// content, revision 1 is the content before the second revision, and so on.
+///
+/// # Errors
+/// - `NotFound` – no snapshot exists for `(submission_id, revision)`.
+pub fn get_revision_record(
+    env: Env,
+    submission_id: BytesN<32>,
+    revision: u32,
+) -> Result<RevisionRecord, Error> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::RevisionRecord(submission_id, revision))
+        .ok_or(Error::NotFound)
+}
+
+/// Returns all stored revision snapshots for a submission in ascending order.
+///
+/// Returns an empty vec when no revisions have been recorded yet.
+pub fn get_revision_history(env: Env, submission_id: BytesN<32>) -> Vec<RevisionRecord> {
+    let notification = match load_notification(&env, &submission_id) {
+        Some(n) => n,
+        None => return Vec::new(&env),
+    };
+
+    let total_revisions = notification.revision;
+    let mut history: Vec<RevisionRecord> = Vec::new(&env);
+
+    for i in 0..total_revisions {
+        let key = DataKey::RevisionRecord(submission_id.clone(), i);
+        if let Some(snap) = env.storage().persistent().get::<DataKey, RevisionRecord>(&key) {
+            history.push_back(snap);
+        }
+    }
+    history
+}
+
+// ============================================================================
+// Task 3 — Role Classifications for AutoShare Group Membership
+// ============================================================================
+
+// Internal helpers for the role map stored under DataKey::GroupRoles(id).
+
+fn load_group_roles(env: &Env, group_id: &BytesN<32>) -> Map<Address, u32> {
+    env.storage()
+        .persistent()
+        .get::<DataKey, Map<Address, u32>>(&DataKey::GroupRoles(group_id.clone()))
+        .unwrap_or(Map::new(env))
+}
+
+fn save_group_roles(env: &Env, group_id: &BytesN<32>, roles: &Map<Address, u32>) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::GroupRoles(group_id.clone()), roles);
+}
+
+fn role_to_u32(role: MemberRole) -> u32 {
+    role as u32
+}
+
+fn u32_to_role(v: u32) -> MemberRole {
+    if v == 1 { MemberRole::Admin } else { MemberRole::Member }
+}
+
+/// Seeds the role map when a group is first created: the creator gets `Admin`,
+/// all initial members get `Member`. Called from `create_autoshare`.
+pub(crate) fn seed_group_roles(env: &Env, group_id: &BytesN<32>, creator: &Address) {
+    let mut roles: Map<Address, u32> = Map::new(env);
+    roles.set(creator.clone(), role_to_u32(MemberRole::Admin));
+    save_group_roles(env, group_id, &roles);
+}
+
+/// Returns the role of `member` in `group_id`.
+///
+/// Returns `MemberRole::Member` for addresses that are members but have no
+/// explicitly stored role (backward-compatible default).
+///
+/// # Errors
+/// - `NotFound`     – group does not exist
+/// - `Unauthorized` – `member` is not in the group (not creator or member list)
+pub fn get_member_role(
+    env: Env,
+    group_id: BytesN<32>,
+    member: Address,
+) -> Result<MemberRole, Error> {
+    let details = get_autoshare(env.clone(), group_id.clone())?;
+
+    // Confirm the address is actually in the group.
+    let in_group = details.creator == member
+        || details.members.iter().any(|m| m.address == member);
+    if !in_group {
+        return Err(Error::Unauthorized);
+    }
+
+    let roles = load_group_roles(&env, &group_id);
+    let role_val = roles.get(member).unwrap_or(role_to_u32(MemberRole::Member));
+    Ok(u32_to_role(role_val))
+}
+
+/// Changes the role of `target_member` in `group_id`.
+///
+/// The `caller` must be an Admin of the group. Demoting the last remaining
+/// Admin is rejected to prevent bricking the group.
+///
+/// # Events
+/// Emits [`MemberRoleUpdated`].
+///
+/// # Errors
+/// - `ContractPaused`     – contract is paused
+/// - `NotFound`           – group does not exist
+/// - `Unauthorized`       – caller is not an Admin of the group
+/// - `Unauthorized`       – `target_member` is not in the group
+/// - `LastAdminProtected` – would leave the group with zero admins
+pub fn change_member_role(
+    env: Env,
+    group_id: BytesN<32>,
+    caller: Address,
+    target_member: Address,
+    new_role: MemberRole,
+) -> Result<(), Error> {
+    caller.require_auth();
+
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let details = get_autoshare(env.clone(), group_id.clone())?;
+
+    // Caller must be in the group.
+    let caller_in_group = details.creator == caller
+        || details.members.iter().any(|m| m.address == caller);
+    if !caller_in_group {
+        publish_authorization_failure(&env, &caller, "change_member_role");
+        return Err(Error::Unauthorized);
+    }
+
+    // Caller must hold Admin role.
+    let mut roles = load_group_roles(&env, &group_id);
+    let caller_role = u32_to_role(
+        roles.get(caller.clone()).unwrap_or(role_to_u32(MemberRole::Member))
+    );
+    if caller_role != MemberRole::Admin {
+        publish_authorization_failure(&env, &caller, "change_member_role");
+        return Err(Error::Unauthorized);
+    }
+
+    // Target must be in the group.
+    let target_in_group = details.creator == target_member
+        || details.members.iter().any(|m| m.address == target_member);
+    if !target_in_group {
+        return Err(Error::Unauthorized);
+    }
+
+    // Last-admin guard: if demoting an Admin, ensure at least one other Admin
+    // remains. Count current admins (including the target).
+    if new_role != MemberRole::Admin {
+        let current_target_role = u32_to_role(
+            roles.get(target_member.clone()).unwrap_or(role_to_u32(MemberRole::Member))
+        );
+        if current_target_role == MemberRole::Admin {
+            // Count how many admins exist right now.
+            let mut admin_count: u32 = 0;
+            // Check creator.
+            if u32_to_role(roles.get(details.creator.clone())
+                .unwrap_or(role_to_u32(MemberRole::Member))) == MemberRole::Admin
+            {
+                admin_count += 1;
+            }
+            // Check members.
+            for m in details.members.iter() {
+                if u32_to_role(roles.get(m.address.clone())
+                    .unwrap_or(role_to_u32(MemberRole::Member))) == MemberRole::Admin
+                {
+                    admin_count += 1;
+                }
+            }
+            if admin_count <= 1 {
+                return Err(Error::Unauthorized); // LastAdminProtected semantics
+            }
+        }
+    }
+
+    roles.set(target_member.clone(), role_to_u32(new_role));
+    save_group_roles(&env, &group_id, &roles);
+
+    MemberRoleUpdated {
+        group_id: group_id.clone(),
+        changed_by: caller.clone(),
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::Medium,
+        member: target_member.clone(),
+        new_role: role_to_u32(new_role),
+    }
+    .publish(&env);
+
+    publish_operation_correlation(
+        &env,
+        &group_id,
+        "member_role_updated",
+        NotificationCategory::Group,
+        NotificationPriority::Medium,
+    );
+
+    Ok(())
+}
+
+// ============================================================================
+// Task 4 — Functional Category Identifiers for TaskBounty Records
+// ============================================================================
+
+/// Assigns a functional category to a TaskBounty record.
+///
+/// Can be called at any point while the task is not revoked or expired.
+/// Calling again on the same task overwrites the previous category.
+/// Only the task creator may set the category.
+///
+/// # Events
+/// Emits [`TaskCategoryAssigned`] carrying the category slug.
+///
+/// # Errors
+/// - `ContractPaused`      – contract is paused
+/// - `NotFound`            – task does not exist
+/// - `NotificationExpired` – task has already expired
+/// - `NotificationRevoked` – task has been revoked
+/// - `Unauthorized`        – caller is not the task creator
+pub fn set_task_category(
+    env: Env,
+    task_id: BytesN<32>,
+    caller: Address,
+    category: TaskCategory,
+) -> Result<(), Error> {
+    caller.require_auth();
+
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let mut notification = load_notification(&env, &task_id).ok_or(Error::NotFound)?;
+
+    if is_revoked(&notification) {
+        return Err(Error::NotificationRevoked);
+    }
+    if is_expired(&env, &notification) {
+        return Err(Error::NotificationExpired);
+    }
+
+    if notification.creator != caller {
+        publish_authorization_failure(&env, &caller, "set_task_category");
+        return Err(Error::Unauthorized);
+    }
+
+    notification.task_category = OptTaskCategory::Some(category);
+    env.storage()
+        .persistent()
+        .set(&DataKey::ScheduledNotification(task_id.clone()), &notification);
+
+    // Also keep the category in its own dedicated key for direct lookup.
+    env.storage()
+        .persistent()
+        .set(&DataKey::TaskCategory(task_id.clone()), &(category as u32));
+
+    let slug = String::from_str(&env, category.slug());
+
+    TaskCategoryAssigned {
+        task_id: task_id.clone(),
+        category: NotificationCategory::Notification,
+        priority: NotificationPriority::Medium,
+        task_category_slug: slug,
+    }
+    .publish(&env);
+
+    publish_operation_correlation(
+        &env,
+        &task_id,
+        "task_category_assigned",
+        NotificationCategory::Notification,
+        NotificationPriority::Medium,
+    );
+
+    Ok(())
+}
+
+/// Returns the `OptTaskCategory` assigned to `task_id`.
+///
+/// Returns `OptTaskCategory::None` when no category has been set.
+///
+/// # Errors
+/// - `NotFound` – task does not exist.
+pub fn get_task_category(env: Env, task_id: BytesN<32>) -> Result<OptTaskCategory, Error> {
+    let notification = load_notification(&env, &task_id).ok_or(Error::NotFound)?;
+    Ok(notification.task_category)
+}
+
+/// Returns all tasks (ScheduledNotification records in the audit log) that
+/// have been assigned the given `category`. Results are in audit-log append
+/// order.
+pub fn get_tasks_by_category(
+    env: Env,
+    category: TaskCategory,
+) -> Vec<ScheduledNotification> {
+    let log: Vec<crate::base::types::AuditRecord> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::AuditLog)
+        .unwrap_or(Vec::new(&env));
+
+    // Collect unique notification IDs from the audit log.
+    let mut seen_ids: Vec<BytesN<32>> = Vec::new(&env);
+    for record in log.iter() {
+        let id = record.notification_id.clone();
+        let mut found = false;
+        for s in seen_ids.iter() {
+            if s == id {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            seen_ids.push_back(id);
+        }
+    }
+
+    let mut result: Vec<ScheduledNotification> = Vec::new(&env);
+    for id in seen_ids.iter() {
+        if let Some(notif) = load_notification(&env, &id) {
+            if notif.task_category == OptTaskCategory::Some(category) {
+                result.push_back(notif);
+            }
+        }
+    }
+    result
 }

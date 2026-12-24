@@ -17,8 +17,14 @@ import { EventProcessingQueue } from './event-processing-queue';
 import { NotificationExpirationService } from './notification-expiration';
 import { pollingMetrics } from './polling-metrics';
 import { RpcRateLimiter } from './rpc-rate-limiter';
+import {
+  detectRpcThrottle,
+  rpcThrottleController,
+} from './rpc-throttle-controller';
 import { normalizeSorobanEvent } from './event-normalization';
 import { provenanceDiagnostic, validateEventProvenance } from './event-provenance';
+import { eventSourceMetadataFromProvenance } from './event-source-metadata';
+import { eventTransformationProfiles } from './event-transformation-profiles';
 import { EventQuarantineController } from './event-quarantine';
 import { StellarRpcManager } from './stellar-rpc-manager';
 import {
@@ -88,6 +94,25 @@ export class EventSubscriber {
     // Initialize RPC rate limiter if configured
     if (config.rpcRateLimit) {
       this.rpcRateLimiter = new RpcRateLimiter(config.rpcRateLimit);
+
+      // Adaptive provider-throttle handling (#1255): reactive counterpart to
+      // the proactive token bucket above. The shared singleton is configured
+      // here (the subscriber owns polling configuration) and read by the
+      // indexing-health endpoint.
+      rpcThrottleController.configure({
+        enabled: config.rpcRateLimit.adaptivePolling !== false,
+        basePollIntervalMs: config.pollIntervalMs,
+        maxPollIntervalMs: config.rpcRateLimit.maxPollIntervalMs,
+        maxRetryAfterMs: config.rpcRateLimit.maxRetryAfterMs,
+        backoff: config.rpcRateLimit.backoff,
+      });
+      rpcThrottleController.reset();
+    } else {
+      // Still honour adaptive throttling defaults when only the rate-limit
+      // config block is absent; the base interval must track configuration.
+      rpcThrottleController.configure({
+        basePollIntervalMs: config.pollIntervalMs,
+      });
     }
 
     // Initialize expiration service if configured
@@ -202,22 +227,40 @@ export class EventSubscriber {
       const pollStart = Date.now();
 
       try {
+        // Provider throttle pause (#1255): waits out any Retry-After or
+        // exponential backoff recorded after a previous rate-limit response
+        // before issuing the next request.
+        await rpcThrottleController.waitIfNeeded({ requestId });
+
         await this.checkForEvents(requestId);
         this.reconnectAttempts = 0;
         this.lastSuccessfulPollAt = Date.now();
 
         const durationMs = Date.now() - pollStart;
         pollingMetrics.record(durationMs, true);
+        rpcThrottleController.recordSuccess();
 
         logger.info('Poll cycle complete', {
           requestId,
           durationMs,
         });
 
-        await this.delay(this.config.pollIntervalMs);
+        // Adaptive poll delay: the configured interval while healthy, a
+        // widened interval while recovering from provider throttling (#1255).
+        await this.delay(rpcThrottleController.nextPollDelayMs());
       } catch (error) {
         const durationMs = Date.now() - pollStart;
         pollingMetrics.record(durationMs, false);
+
+        // A provider rate-limit response is an expected transient condition,
+        // not an outage: record the throttle (which imposes a Retry-After /
+        // backoff pause and widens the poll interval) and keep the loop
+        // running without burning a reconnection attempt (#1255).
+        const throttle = detectRpcThrottle(error);
+        if (throttle.throttled && rpcThrottleController.isEnabled()) {
+          rpcThrottleController.recordThrottle(throttle, { requestId });
+          continue;
+        }
 
         logger.error('Error polling for events', {
           requestId,
@@ -662,6 +705,9 @@ export class EventSubscriber {
         ...provenanceDiagnostic(provenance.provenance),
       });
     }
+    const sourceMetadata = eventSourceMetadataFromProvenance(
+      provenance.ok ? provenance.provenance : null,
+    );
     timer.end('decodeValidation');
     const isDryRun = this.config.dryRun === true;
 
@@ -711,6 +757,20 @@ export class EventSubscriber {
       });
     }
 
+    const transformation = eventTransformationProfiles.transform(
+      {
+        eventId: normalized.event.eventId,
+        contractAddress: normalized.event.contractAddress,
+        eventName,
+        ledger: normalized.event.ledger,
+        type: normalized.event.eventType,
+        topic: normalized.event.topic,
+        value: normalized.event.value,
+        txHash: normalized.event.txHash ?? undefined,
+      },
+      { network: this.config.stellarNetwork ?? undefined },
+    );
+
     const displayEvent = eventRegistry.addFromInput({
       eventId: event.id,
       contractAddress: contractConfig.address,
@@ -721,6 +781,11 @@ export class EventSubscriber {
       value: event.value,
       txHash: event.txHash,
       txMetadata,
+      sourceMetadata: sourceMetadata ?? undefined,
+      ...(transformation.transformedPayload !== null
+        ? { transformedPayload: transformation.transformedPayload }
+        : {}),
+      transformation: transformation.summary,
     });
     timer.end('persistence');
 

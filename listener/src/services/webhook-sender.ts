@@ -23,6 +23,7 @@ export interface WebhookSendOptions {
   provider?: string;
   /** Overrides for the provider's circuit breaker configuration. */
   circuitBreaker?: CircuitBreakerOptions;
+  /**
    * Maximum number of redirects followed. Each redirect target is validated
    * independently before it is contacted. @default 3
    */
@@ -229,32 +230,56 @@ export async function sendWebhook(
   const timeoutMs = opts.timeoutMs ?? 5000;
   validateNotificationDestinationUrl(url);
 
+  // ── Circuit breaker gate ───────────────────────────────────────────────────
+  const provider = opts.provider ?? resolveProviderKey(url);
+  const breaker = getCircuitBreaker(provider, opts.circuitBreaker);
+  breaker.tryAcquire();
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const maxRedirects = Math.min(
+    Math.max(0, Math.floor(opts.maxRedirects ?? MAX_WEBHOOK_REDIRECTS)),
+    MAX_WEBHOOK_REDIRECTS,
+  );
   let currentUrl = url;
 
   try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(opts.headers ?? {}),
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal as any,
-    });
+    for (let hop = 0; ; hop += 1) {
+      await assertSafeDestination(currentUrl, opts);
 
-    if (response.ok) {
-      breaker.recordSuccess();
-    } else if (response.status >= 500 || response.status === 429) {
-      breaker.recordFailure();
-    } else {
-      // 4xx (other than 429) indicates a permanent client-side problem; the
-      // provider itself is healthy, so the breaker is not penalised.
-      breaker.recordSuccess();
+      const response = await fetch(currentUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(opts.headers ?? {}),
+        },
+        body: JSON.stringify(payload),
+        redirect: 'manual',
+        signal: controller.signal as any,
+      });
+
+      const location = response.headers?.get?.('location');
+      if (location && isRedirect(response.status)) {
+        if (hop >= maxRedirects) {
+          throw new Error('Too many webhook redirects; refusing unsafe destination chain');
+        }
+        const redirectUrl = new URL(location, currentUrl).toString();
+        currentUrl = validateNotificationDestinationUrl(redirectUrl);
+        void response.body?.cancel?.().catch(() => {});
+        continue;
+      }
+
+      if (response.ok) {
+        breaker.recordSuccess();
+      } else if (response.status >= 500 || response.status === 429) {
+        breaker.recordFailure();
+      } else {
+        // 4xx (other than 429) indicates a permanent client-side problem; the
+        // provider itself is healthy, so the breaker is not penalised.
+        breaker.recordSuccess();
+      }
+      return response;
     }
-
-    return response;
   } catch (error) {
     breaker.recordFailure();
     throw error;

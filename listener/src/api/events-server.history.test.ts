@@ -13,6 +13,8 @@ import http from 'http';
 import { createEventsServer } from './events-server';
 import { eventRegistry } from '../store/event-registry';
 import { MAX_LEDGER_RANGE } from '../utils/ledger-range-validator';
+import type { DeliveryReceiptRepository } from '../services/delivery-receipt-repository';
+import type { DeliveryReceipt } from '../types/delivery-receipt';
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 
@@ -53,12 +55,13 @@ const mockRegistry = eventRegistry as jest.Mocked<typeof eventRegistry>;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function makeServer(): http.Server {
+function makeServer(deliveryReceiptRepository?: DeliveryReceiptRepository): http.Server {
   return createEventsServer({
     port: 0,
     stellarRpcUrl: 'http://localhost',
     stellarNetworkPassphrase: 'Test SDF Network ; September 2015',
     contractAddresses: [],
+    deliveryReceiptRepository,
   });
 }
 
@@ -219,6 +222,78 @@ describe('GET /api/events/history', () => {
         details.details ?? details;
       expect(Array.isArray(issues)).toBe(true);
       expect(issues.some((i) => i.field === 'toLedger')).toBe(true);
+    });
+  });
+
+  describe('GET /api/notifications/:notificationId/receipts', () => {
+    let server: http.Server;
+    let findByNotificationId: jest.MockedFunction<
+      DeliveryReceiptRepository['findByNotificationId']
+    >;
+
+    const receipt: DeliveryReceipt = {
+      id: 1,
+      notificationId: 42,
+      eventId: 'evt-42',
+      contractAddress: 'CABC',
+      channel: 'webhook',
+      status: 'delivered',
+      outcome: 'ACCEPTED',
+      providerStatus: 202,
+      attemptCount: 1,
+      attemptTimestamp: new Date('2026-11-21T12:00:00.000Z'),
+      deliveredAt: new Date('2026-11-21T12:00:01.000Z'),
+      providerMessageId: 'provider-42',
+      providerResponse: { statusCode: 202 },
+      errorCode: null,
+      errorMessage: null,
+      createdAt: new Date('2026-11-21T12:00:00.000Z'),
+      updatedAt: new Date('2026-11-21T12:00:01.000Z'),
+    };
+
+    beforeEach((done) => {
+      jest.clearAllMocks();
+      findByNotificationId = jest
+        .fn<
+          ReturnType<DeliveryReceiptRepository['findByNotificationId']>,
+          Parameters<DeliveryReceiptRepository['findByNotificationId']>
+        >()
+        .mockResolvedValue([receipt]);
+      server = makeServer({ findByNotificationId } as unknown as DeliveryReceiptRepository);
+      server.listen(0, '127.0.0.1', done);
+    });
+
+    afterEach((done) => {
+      server.close(done);
+    });
+
+    it('returns persisted receipts associated with the requested notification', async () => {
+      const { status, body } = await get(server, '/api/notifications/42/receipts');
+
+      expect(status).toBe(200);
+      expect(body.success).toBe(true);
+      expect(body.data.receipts).toHaveLength(1);
+      expect(body.data.receipts[0]).toMatchObject({
+        notificationId: 42,
+        providerStatus: 202,
+        providerMessageId: 'provider-42',
+      });
+      expect(findByNotificationId).toHaveBeenCalledWith(42, undefined);
+    });
+
+    it('filters receipts by provider delivery status', async () => {
+      const { status } = await get(server, '/api/notifications/42/receipts?status=delivered');
+
+      expect(status).toBe(200);
+      expect(findByNotificationId).toHaveBeenCalledWith(42, 'delivered');
+    });
+
+    it('rejects unsupported receipt status filters', async () => {
+      const { status, body } = await get(server, '/api/notifications/42/receipts?status=unknown');
+
+      expect(status).toBe(400);
+      expect(body.success).toBe(false);
+      expect(findByNotificationId).not.toHaveBeenCalled();
     });
   });
 

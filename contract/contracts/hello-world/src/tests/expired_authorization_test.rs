@@ -62,11 +62,7 @@ fn cleanup_removes_only_expired_records() {
     t.env.ledger().set_timestamp(NOW + 11);
     client.pause_with_nonce(&t.admin, &1, &contract, &(NOW + 500));
 
-    let removed = client.prune_expired_authorizations(
-        &t.admin,
-        &NonceOperation::Pause,
-        &50,
-    );
+    let removed = client.prune_expired_authorizations(&t.admin, &NonceOperation::Pause, &50);
     assert_eq!(removed, 1);
     assert!(!client.is_nonce_consumed(&t.admin, &NonceOperation::Pause, &0));
     assert!(client.is_nonce_consumed(&t.admin, &NonceOperation::Pause, &1));

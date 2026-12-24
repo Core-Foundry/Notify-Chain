@@ -2,6 +2,7 @@ import { DisplayEvent } from '../types/display-event';
 import { RegistryEventInput } from '../types/registry-event-input';
 import { formatScValArray, formatScValValue } from '../utils/scval-format';
 import logger from '../utils/logger';
+import { buildEventSourceMetadata, type EventSourceMetadata } from '../services/event-source-metadata';
 
 const DEFAULT_MAX_EVENTS = 10000;
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -90,6 +91,13 @@ export class EventRegistry {
     const topic = formatScValArray(input.topic);
     const value = formatScValValue(input.value);
     const eventName = input.eventName ?? topic[0] ?? null;
+    const sourceMetadata: EventSourceMetadata =
+      input.sourceMetadata ?? buildEventSourceMetadata({
+        network: null,
+        contract: input.contractAddress,
+        ledger: input.ledger,
+        ingestionPath: null,
+      });
     const displayEvent: DisplayEvent = {
       eventId: input.eventId,
       contractAddress: input.contractAddress,
@@ -113,6 +121,11 @@ export class EventRegistry {
         txHash: input.txHash,
       },
       txMetadata: input.txMetadata,
+      sourceMetadata,
+      ...(input.transformedPayload !== undefined
+        ? { transformedPayload: input.transformedPayload }
+        : {}),
+      ...(input.transformation !== undefined ? { transformation: input.transformation } : {}),
     };
 
     this.events.set(eventKey, displayEvent);

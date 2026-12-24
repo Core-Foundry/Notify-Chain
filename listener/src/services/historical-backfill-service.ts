@@ -11,6 +11,9 @@ import {
 } from '../utils/event-utils';
 import { generateRequestId } from '../utils/request-id';
 import { deriveTransactionMetadata } from './transaction-metadata-resolver';
+import { buildEventSourceMetadata } from './event-source-metadata';
+import { eventTransformationProfiles } from './event-transformation-profiles';
+import { normalizeSorobanEvent } from './event-normalization';
 import logger from '../utils/logger';
 
 export interface BackfillProgress {
@@ -371,6 +374,23 @@ export class HistoricalBackfillService {
     //    used by the live subscriber is intentionally skipped here: a bulk
     //    backfill must not issue an extra RPC call per recovered event.
     const txMetadata = deriveTransactionMetadata(event);
+    const normalized = normalizeSorobanEvent(event, { contractAddress });
+    const transformation =
+      normalized.ok
+        ? eventTransformationProfiles.transform(
+            {
+              eventId: normalized.event.eventId,
+              contractAddress: normalized.event.contractAddress,
+              eventName: normalized.event.eventName,
+              ledger: normalized.event.ledger,
+              type: normalized.event.eventType,
+              topic: normalized.event.topic,
+              value: normalized.event.value,
+              txHash: normalized.event.txHash ?? undefined,
+            },
+            { network: undefined },
+          )
+        : null;
     eventRegistry.addFromInput({
       eventId: event.id,
       contractAddress,
@@ -381,6 +401,15 @@ export class HistoricalBackfillService {
       value: event.value,
       txHash: event.txHash,
       txMetadata,
+      sourceMetadata: buildEventSourceMetadata({
+        contract: contractAddress,
+        ledger: event.ledger,
+        ingestionPath: 'backfill',
+      }),
+      ...(transformation?.transformedPayload
+        ? { transformedPayload: transformation.transformedPayload }
+        : {}),
+      ...(transformation ? { transformation: transformation.summary } : {}),
     });
 
     // 5. Discord notification (optional, honour user preferences).
