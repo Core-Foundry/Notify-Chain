@@ -16,6 +16,7 @@ import {
   RpcRateLimitConfig,
   RpcFallbackConfig,
   EventBatchingConfig,
+  EventAggregationConfig,
   DigestConfig,
   LocalizationConfig,
 } from './types';
@@ -334,6 +335,20 @@ function loadAnalyticsConfig(): AnalyticsConfig {
   };
 }
 
+/**
+ * Event aggregation settings (#1318). The window is the aggregation period
+ * used by GET /api/events/aggregations; per-request `windowMs` overrides
+ * are validated against the same bounds at the route.
+ */
+function loadEventAggregationConfig(): EventAggregationConfig {
+  return {
+    windowMs: parseStrictIntegerEnv(
+      'EVENT_AGGREGATION_WINDOW_MS',
+      String(60 * 60 * 1000),
+    ),
+  };
+}
+
 function loadRetrySchedulerConfig(policy: RetryPolicyOptions): RetrySchedulerOptions {
   return {
     enabled: trimEnv('RETRY_SCHEDULER_ENABLED') !== 'false',
@@ -622,6 +637,7 @@ export function loadConfig(): Config {
     eventBatching: loadEventBatchingConfig(),
     digest: loadDigestConfig(),
     localization: loadLocalizationConfig(),
+    eventAggregation: loadEventAggregationConfig(),
   };
 }
 
@@ -1110,6 +1126,25 @@ export function validateConfig(config: Config): void {
       } catch (err) {
         errors.push(`RPC_RATE_LIMIT_BACKOFF_* invalid: ${(err as Error).message}`);
       }
+    }
+  }
+
+  // ── Event aggregation (#1318) ──────────────────────────────────────────────
+  if (config.eventAggregation) {
+    if (
+      !Number.isInteger(config.eventAggregation.windowMs) ||
+      config.eventAggregation.windowMs < 1_000
+    ) {
+      errors.push(
+        `EVENT_AGGREGATION_WINDOW_MS must be an integer >= 1000 ms ` +
+          `(received: ${config.eventAggregation.windowMs}).`,
+      );
+    }
+    if (config.eventAggregation.windowMs > 30 * 24 * 60 * 60 * 1000) {
+      errors.push(
+        `EVENT_AGGREGATION_WINDOW_MS must be <= 2592000000 ms (30 days) ` +
+          `(received: ${config.eventAggregation.windowMs}).`,
+      );
     }
   }
 

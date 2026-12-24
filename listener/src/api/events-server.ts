@@ -35,6 +35,8 @@ import { TemplateService } from '../services/template-service';
 import { handleTemplateRoutes } from './template-routes';
 import { sendOk, sendErr, sendJson, ErrorCode } from '../utils/response';
 import { normalizePaginationParams } from '../utils/pagination';
+import { handleEventAggregationRequest } from './event-aggregation-api';
+import { EventAggregationService } from '../services/event-aggregation-service';
 import { handleEventRecordRequest } from './event-record-api';
 import { EventRecordRetrievalService } from '../services/event-record-retrieval';
 import {
@@ -140,6 +142,12 @@ export interface EventsServerOptions {
   stellarNetwork?: string;
   stellarNetworkPassphrase?: string;
   contractAddresses?: ContractConfig[];
+  /**
+   * Event aggregation service backing GET /api/events/aggregations (#1318).
+   * Holds the configured aggregation window; omitted falls back to the
+   * process-wide default service.
+   */
+  eventAggregationService?: EventAggregationService | null;
   discordWebhookUrl?: string;
   webhookSecrets?: WebhookSecret[];
   apiKeys?: Array<{ key: string; name?: string }>;
@@ -844,6 +852,18 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
       return;
     }
 
+    // GET /api/events/aggregations?groupBy=method|category&windowMs=<ms>
+    //
+    // Groups the events available in the registry by contract method or
+    // notification category over the configured window (#1318). Dispatched
+    // before the /api/events prefix handler below so the more specific
+    // path wins.
+    if (
+      handleEventAggregationRequest(
+        req,
+        res,
+        url,
+        { service: options.eventAggregationService },
     // GET /api/events/records/:eventId — unified active/archived retrieval (#1319)
     // Dispatched before the /api/events prefix handler so the specific sub-path wins.
     if (

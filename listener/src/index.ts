@@ -84,6 +84,12 @@ async function main() {
     initNotificationAnalyticsAggregator(config.analytics);
   }
 
+  // Event aggregation by contract method / category (#1318). Always on: it
+  // is a read over the in-process event registry with a configurable window.
+  const eventAggregationService = new EventAggregationService({
+    windowMs: config.eventAggregation?.windowMs,
+  });
+
   try {
     logger.info('Initializing database');
     const db = await initializeDatabase(config.databasePath);
@@ -276,6 +282,7 @@ async function main() {
     archiveStore,
     archiveService,
     metricsStore,
+    eventAggregationService,
     eventRecordRetrieval,
     healthMonitor,
     deliveryReceiptRepository,

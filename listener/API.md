@@ -224,6 +224,51 @@ Returns all stored contract events, newest first.
 | txHash          | string       | Transaction hash                                         |
 | receivedAt      | number       | Unix timestamp (ms) when the listener received the event |
 
+### GET /api/events/aggregations
+
+Groups the events currently available to the listener by their associated contract method or notification category, so operators can see which contract methods generate the highest event activity. Supported groups come from the event group catalog: contract trigger methods (e.g. `create`, `pause`, `schedule_notification`) and notification categories (`group`, `admin`, `financial`, `notification`, `system`).
+
+**Query Parameters**
+
+| Name     | Type   | Required | Description                                                                  |
+| -------- | ------ | -------- | ---------------------------------------------------------------------------- |
+| groupBy  | string | No       | `method` (default) or `category` — the aggregation dimension                  |
+| windowMs | number | No       | Aggregation window override in ms (1000–2592000000); defaults to `EVENT_AGGREGATION_WINDOW_MS` (1 hour) |
+
+**Response `200`**
+
+```json
+{
+  "dimension": "method",
+  "windowMs": 3600000,
+  "windowStart": 1718640000000,
+  "windowEnd": 1718643600000,
+  "totalEventsConsidered": 42,
+  "eventsOutsideWindow": 7,
+  "groupedEvents": 40,
+  "unmappedEvents": 2,
+  "countsReconciled": true,
+  "groups": [
+    { "key": "schedule_notification", "count": 22, "category": "notification", "contractMethod": "schedule_notification" },
+    { "key": "create", "count": 12, "category": "group", "contractMethod": "create" },
+    { "key": "pause", "count": 6, "category": "admin", "contractMethod": "pause" }
+  ],
+  "unmapped": {
+    "reasons": { "event_not_in_catalog": 2 },
+    "unsupportedEventNames": [{ "name": "mystery_event", "count": 2 }]
+  }
+}
+```
+
+Counts reconcile with the underlying event records: every event inside the window is counted exactly once, either in a group (`groupedEvents`) or in the unmapped bucket (`unmappedEvents`), and `countsReconciled` asserts that invariant. Events older than the window are reported via `eventsOutsideWindow` and are not aggregated.
+
+Unsupported metadata is handled explicitly, never dropped silently: events with no decodable event name are counted under `missing_event_name`; events absent from the catalog under `event_not_in_catalog` (their names appear, capped, in `unsupportedEventNames`); and catalog entries without the requested dimension — for example a TaskBounty event aggregated by category — under `method_not_available` or `category_not_available`.
+
+**Response `400`** — `groupBy` is not `method`/`category`, or `windowMs` is not an integer within the allowed bounds.
+
+**Response `405`** — non-GET methods; the `Allow: GET` header is set.
+
+The default aggregation period is configurable via `EVENT_AGGREGATION_WINDOW_MS` (see `ENVIRONMENT_VARIABLES_AND_SECRETS.md`). Event names carrying a `_v<N>` schema-version suffix are aggregated under their base group.
 ### GET /api/events/records/:eventId
 
 Retrieves a single event record through the unified active/archived retrieval interface. Returns the record whether it currently lives in active (`processed_events`) or archival (`notification_archive`) storage, with the origin and archival status explicitly present in every response so callers can tell them apart.
