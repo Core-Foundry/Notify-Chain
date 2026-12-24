@@ -134,6 +134,10 @@ UTF-8 byte length, not the character count).
 
 ## Persistent Storage Lifecycle & Cleanup
 
+For a complete key-by-key map and examples for instance, persistent, and
+temporary storage, see
+[Soroban Contract Storage Reference](../docs/CONTRACT_STORAGE_REFERENCE.md).
+
 Records are split into two lifecycle categories:
 
 - **Historical / immutable** — never removed by cleanup:

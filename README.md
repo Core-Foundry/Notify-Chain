@@ -35,12 +35,16 @@ CI quality checks: [dashboard accessibility](docs/accessibility-automation.md),
 > - [Listener Configuration](docs/LISTENER-CONFIGURATION.md) — env options, defaults, examples, and recommended values.
 > - [Notification Processing Flow](docs/NOTIFICATION-FLOW.md) — blockchain event to delivery stages, diagrams, failure/retry, and troubleshooting.
 > - [Notification Lifecycle](NOTIFICATION_LIFECYCLE.md) — end-to-end on-chain/off-chain flow from event detection to delivery, ack, retry, and archival.
+> - [Scheduled Notification State Transitions](docs/SCHEDULED_NOTIFICATION_STATE_TRANSITIONS.md) — complete listener status states, valid transitions, cancellation, retry, recovery, expiration, and archival behavior.
 > - [Notification Failure Recovery](NOTIFICATION_FAILURE_RECOVERY.md) — retry lifecycle, configuration, and troubleshooting.
 >
 > **Guides**:
 > - [Notification Provider Extension Development Guide](docs/NOTIFICATION_PROVIDER_EXTENSION_GUIDE.md) — provider interfaces, configuration, walkthrough, payload transformations, and error handling for adding a new delivery channel.
 > - [Data Privacy and Information Handling Guide](docs/DATA_PRIVACY_AND_INFORMATION_HANDLING.md) — what the system stores, sensitive vs. non-sensitive data, credential handling, retention/deletion, and API data exposure.
 > - [API Authentication and Integration Quickstart](docs/API_AUTHENTICATION_QUICKSTART.md) — `X-API-Key` and webhook signature auth, cURL/JavaScript examples, and error responses.
+> - [Soroban Contract Storage Reference](docs/CONTRACT_STORAGE_REFERENCE.md) — persistent, instance, and temporary storage usage, TTL rules, examples, and compatibility.
+> - [Product Capabilities and Limitations](docs/PRODUCT_CAPABILITIES_AND_LIMITATIONS.md) — implemented features, partial integrations, known limitations, and planned extensions.
+> - [Soroban Event Integration Checklist](docs/SOROBAN_EVENT_INTEGRATION_CHECKLIST.md) — required contract, listener, and dashboard checks before an event change PR.
 > - [Contract Upgrade Compatibility and State Migration Guide](docs/CONTRACT_UPGRADE_MIGRATION_GUIDE.md) — upgrade paths, storage compatibility, pre-upgrade checks, and rollback limitations.
 >
 > **Repository map**: [Project Structure Guide](docs/PROJECT-STRUCTURE.md) — major directories, modules, and where code belongs.
