@@ -21,7 +21,8 @@ For a centralized list of API errors, causes, examples, and troubleshooting step
 9. [User Notification Preferences](#user-notification-preferences)
 10. [Webhooks](#webhooks)
 11. [Rate Limiting](#rate-limiting)
-12. [Error Codes Reference](#error-codes-reference)
+12. [Contract Subscription Registry](#contract-subscription-registry)
+13. [Error Codes Reference](#error-codes-reference)
 
 ---
 
@@ -88,7 +89,7 @@ A service entry's `status` can be `"ok"`, `"error"`, or `"not_configured"`. `"no
 
 ### GET /api/status
 
-Returns the pause status of all configured smart contracts.
+Returns the pause status of all configured smart contracts. Contracts registered at runtime through the contract subscription registry are included alongside those seeded from `CONTRACT_ADDRESSES`.
 
 **Response `200`**
 
@@ -1573,7 +1574,7 @@ A service entry's `status` field can be `"ok"`, `"error"`, or `"not_configured"`
 
 ### GET /api/status
 
-Returns the pause status of all configured smart contracts.
+Returns the pause status of all configured smart contracts. Contracts registered at runtime through the contract subscription registry are included alongside those seeded from `CONTRACT_ADDRESSES`.
 
 **Response `200`**
 
@@ -1607,6 +1608,93 @@ Returns the pause status of all configured smart contracts.
 ```json
 { "status": "error", "detail": "Internal status check failure" }
 ```
+
+---
+
+## Contract Subscription Registry
+
+The registry holds the contract monitoring configurations the listener supports. It is seeded from `CONTRACT_ADDRESSES` at startup and extended at runtime through `POST /api/contracts`; the polling subscriber reads the registry every cycle, so newly registered contracts are monitored without a restart. Registration requires the `notifications:write` scope; retrieval requires `notifications:read`.
+
+### GET /api/contracts
+
+Returns every registered contract monitoring configuration.
+
+**Response `200`**
+
+```json
+{
+  "success": true,
+  "data": {
+    "count": 1,
+    "contracts": [
+      {
+        "address": "CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        "events": ["*"],
+        "registeredAt": "2026-12-18T10:00:00.000Z",
+        "source": "env"
+      }
+    ]
+  }
+}
+```
+
+| Field       | Type   | Description                                                        |
+| ----------- | ------ | ------------------------------------------------------------------ |
+| count       | number | Number of registered configurations                                |
+| contracts   | array  | One entry per registered contract                                  |
+| address     | string | Stellar contract address                                           |
+| events      | array  | Event names monitored; `*` matches all events                      |
+| userId      | string | Optional per-user notification preference gating                   |
+| retentionDays / retentionPeriodMs | number | Optional per-contract event retention overrides |
+| registeredAt | string | ISO 8601 timestamp of registration                                 |
+| source      | string | `env` (seeded from `CONTRACT_ADDRESSES`) or `api` (registered via this API) |
+
+### POST /api/contracts
+
+Registers a new contract monitoring configuration. The body must be JSON: `{ "address": "C…", "events": ["EventName"] }`, with the same optional `userId`, `retentionDays`, and `retentionPeriodMs` fields accepted by `CONTRACT_ADDRESSES`.
+
+**Response `201`** — the registered configuration, in the success envelope.
+
+```json
+{
+  "success": true,
+  "data": {
+    "address": "CYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY",
+    "events": ["TaskCreated"],
+    "registeredAt": "2026-12-18T10:05:00.000Z",
+    "source": "api"
+  }
+}
+```
+
+**Response `400`** — the body is not valid JSON, or validation failed (`address` must be a 56-character Stellar contract address, `events` a non-empty array of strings).
+
+**Response `409`** — the address is already registered. Duplicate registration is rejected, never silently overwritten; `details.existing` carries the current registration.
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "CONFLICT",
+    "message": "Contract CYYY… is already registered for monitoring",
+    "details": { "existing": { "address": "CYYY…", "events": ["*"], "source": "env" } }
+  }
+}
+```
+
+**Response `415`** — the request did not use `Content-Type: application/json`.
+
+### GET /api/contracts/:address
+
+Returns one registered configuration by contract address.
+
+**Response `200`** — the configuration, in the success envelope.
+
+**Response `400`** — the address is not a valid Stellar contract address.
+
+**Response `404`** — no configuration is registered for that address.
+
+Both endpoints share the standard authentication (`X-API-Key`) and rate-limiting behaviour, and both respond with `503` when the registry is not configured. Unsupported methods on these paths return `405` with an `Allow` header.
 
 ---
 

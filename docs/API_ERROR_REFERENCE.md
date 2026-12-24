@@ -232,12 +232,18 @@ See [`listener/src/services/webhook-verifier.ts`](../listener/src/services/webho
 { "error": "Template with this unique key already exists" }
 ```
 
-**Cause:** `POST /api/templates` used a unique key already taken.
+**Cause:** `POST /api/templates` used a unique key already taken. The same status is returned by `POST /api/contracts` when the contract address is already registered for monitoring; the `details.existing` field carries the current registration.
 
 **Resolution:** Choose a different unique key, or update the existing template instead of creating a new one. To check first:
 
 ```bash
 curl http://localhost:8787/api/templates
+```
+
+For contract registrations, retrieve the existing entry instead of re-registering:
+
+```bash
+curl http://localhost:8787/api/contracts/CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
 ```
 
 ---
@@ -416,7 +422,10 @@ npm run validate:batch
 | 401 | `Unauthorized` | `/api/schedule` admin | Supply the API key |
 | 404 | `Not found` | any | Check method, path, version prefix |
 | 404 | `Template not found` | `/api/templates/*` | Verify the identifier |
+| 400 | `Validation failed` (`details` list) | `POST /api/contracts` | Fix the flagged fields (address/events) |
+| 404 | `Contract configuration not found` | `/api/contracts/:address` | Register the contract first |
 | 409 | `Template with this unique key already exists` | `POST /api/templates` | Use a different key |
+| 409 | `Contract … is already registered for monitoring` | `POST /api/contracts` | Use the existing registration |
 | 413 | `…exceeds the 65536-byte limit…` | notification endpoints | Shrink the payload |
 | 415 | `Unsupported Content-Type. Supported types: …` | mutating endpoints (`POST`/`PUT`) | Send `Content-Type: application/json` (or `text/csv` for import) |
 | 429 | `Too Many Requests` | rate-limited routes | Wait `Retry-After` seconds |
