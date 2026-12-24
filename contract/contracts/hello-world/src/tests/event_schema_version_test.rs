@@ -44,7 +44,9 @@ fn test_v1_events_keep_unsuffixed_names_and_topic_layout() {
     let mut found = false;
     for (_addr, topics, _data) in env.events().all().iter() {
         let Some(first) = topics.get(0) else { continue };
-        let Ok(name) = Symbol::try_from_val(&env, &first) else { continue };
+        let Ok(name) = Symbol::try_from_val(&env, &first) else {
+            continue;
+        };
         if name == Symbol::new(&env, "contract_paused") {
             found = true;
             // v1 layout: [name, admin, category, priority] — unchanged.
@@ -53,6 +55,9 @@ fn test_v1_events_keep_unsuffixed_names_and_topic_layout() {
         // No v1 event may carry the versioned-name suffix.
         assert_ne!(name, Symbol::new(&env, "contract_paused_v1"));
     }
-    assert!(found, "contract_paused event must be emitted under its v1 name");
+    assert!(
+        found,
+        "contract_paused event must be emitted under its v1 name"
+    );
     assert_eq!(EVENT_SCHEMA_VERSION_SUFFIX, "_v");
 }

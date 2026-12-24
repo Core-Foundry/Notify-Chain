@@ -83,10 +83,13 @@ describe('EventDetailPage (#1279)', () => {
     expect(screen.getByText('Transaction')).toBeInTheDocument();
     expect(screen.getByText('Decoded Event Data')).toBeInTheDocument();
 
-    // Raw and formatted payload views are both reachable.
-    expect(container.querySelector('.event-detail__payload')).toHaveTextContent('"message"');
-    fireEvent.click(screen.getByRole('button', { name: /show raw payload/i }));
-    expect(container.querySelector('.event-detail__payload--raw')).toHaveTextContent(
+    // Nested payload fields are collapsible and the raw JSON view remains reachable.
+    expect(container.querySelector('.payload-viewer__tree')).toBeTruthy();
+    expect(screen.queryByText('"hello"')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^detail\s*:/i }));
+    expect(screen.getByText('"hello"')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /raw view/i }));
+    expect(container.querySelector('.payload-viewer__raw')).toHaveTextContent(
       '{"detail":{"message":"hello"},"count":2}',
     );
 

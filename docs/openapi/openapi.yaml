@@ -184,7 +184,13 @@ paths:
       summary: List indexed events
       description: |
         Returns events from the in-process event registry. The optional `limit`
-        query parameter caps the number of events returned.
+        query parameter caps the number of events returned. Sorting defaults to
+        Supports HTTP response negotiation via `Accept-Encoding: gzip` or
+        `Accept-Encoding: deflate`. Responses below the configured threshold,
+        SSE responses, and clients requesting `identity` remain uncompressed. Sorting defaults to
+        `receivedAt` descending. Supported `sortBy` fields are `ledger`,
+        `receivedAt`, `eventName`, `eventId`, `contractAddress`, and `type`.
+        `sortOrder` accepts `asc` or `desc`.
       operationId: listEvents
       parameters:
         - name: limit
@@ -194,6 +200,22 @@ paths:
           schema:
             type: integer
             minimum: 1
+        - name: sortBy
+          in: query
+          required: false
+          description: Metadata field used to sort events.
+          schema:
+            type: string
+            enum: [ledger, receivedAt, eventName, eventId, contractAddress, type]
+            default: receivedAt
+        - name: sortOrder
+          in: query
+          required: false
+          description: Sort direction.
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
       responses:
         '200':
           description: Event list.
@@ -234,7 +256,8 @@ paths:
       description: |
         Returns events whose ledger number falls within the inclusive
         `[fromLedger, toLedger]` range. The range must not exceed 10 000
-        ledgers.
+        ledgers. The same `sortBy` and `sortOrder` options are supported; sorting
+        defaults to `receivedAt` descending.
       operationId: getEventsByLedgerRange
       parameters:
         - name: fromLedger
@@ -249,6 +272,20 @@ paths:
           schema:
             type: integer
             minimum: 0
+        - name: sortBy
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [ledger, receivedAt, eventName, eventId, contractAddress, type]
+            default: receivedAt
+        - name: sortOrder
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
       responses:
         '200':
           description: Events within the range.

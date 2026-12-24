@@ -1,10 +1,10 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useEventStore } from '../store/eventStore';
 import { EmptyState } from '../components/EmptyState';
 import { CopyButton } from '../components/CopyButton';
+import { PayloadViewer } from '../components/PayloadViewer';
 import { formatTimestamp } from '../utils/formatTime';
 import { getEventTypePresentation } from '../utils/eventTypeMapping';
-import { formatRawPayload } from '../utils/payloadViewer';
 
 interface EventDetailRowProps {
   label: string;
@@ -47,7 +47,6 @@ export function EventDetailPage({ eventId }: { eventId: string }) {
   const events = useEventStore((state) => state.events);
   const lastFetchedAt = useEventStore((state) => state.lastFetchedAt);
   const setTxHashFilter = useEventStore((state) => state.setTxHashFilter);
-  const [isRawView, setIsRawView] = useState(false);
 
   const event = useMemo(
     () => events.find((candidate) => candidate.eventId === eventId) ?? null,
@@ -93,7 +92,6 @@ export function EventDetailPage({ eventId }: { eventId: string }) {
 
   const presentation = getEventTypePresentation(event.eventName ?? event.type);
   const title = event.eventName ?? event.type;
-  const payload = formatRawPayload(event.value);
   const receivedIso = new Date(event.receivedAt).toISOString();
   const topics = Array.isArray(event.topic) ? event.topic : [];
 
@@ -204,30 +202,12 @@ export function EventDetailPage({ eventId }: { eventId: string }) {
           )}
         </div>
         <div className="event-detail__row event-detail__row--stack">
-          <div className="event-detail__payload-header">
-            <span className="event-detail__label">Payload</span>
-            <button
-              type="button"
-              className="event-detail__link-button"
-              onClick={() => setIsRawView((previous) => !previous)}
-              aria-pressed={isRawView}
-            >
-              {isRawView ? 'Show formatted payload' : 'Show raw payload'}
-            </button>
-          </div>
-          <pre
-            className={
-              isRawView
-                ? 'event-detail__payload event-detail__payload--raw'
-                : 'event-detail__payload'
-            }
-            aria-label={isRawView ? 'Raw event payload' : 'Formatted event payload'}
-          >
-            {isRawView ? String(event.value) : payload.formatted}
-          </pre>
-          {payload.hasRedactions && (
-            <p className="event-detail__muted">Sensitive configuration values were redacted.</p>
-          )}
+          <span className="event-detail__label">Payload</span>
+          <PayloadViewer
+            value={event.value}
+            label="event payload"
+            className="event-detail__payload-viewer"
+          />
         </div>
       </section>
     </main>

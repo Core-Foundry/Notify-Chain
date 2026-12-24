@@ -42,11 +42,7 @@ fn make_members(env: &Env, count: u32) -> Vec<GroupMember> {
     let mut assigned: u32 = 0;
     let mut i = 0u32;
     while i < count {
-        let percentage = if i == count - 1 {
-            100 - assigned
-        } else {
-            base
-        };
+        let percentage = if i == count - 1 { 100 - assigned } else { base };
         assigned += percentage;
         members.push_back(GroupMember {
             address: Address::generate(env),
@@ -178,7 +174,10 @@ fn test_batch_at_max_size_succeeds() {
 
     let (ids, ttls, titles, priorities) = batch_args(&test_env.env, 50, 16);
     client.batch_schedule_notifications(&ids, &creator, &ttls, &titles, &priorities);
-    assert_eq!(client.get_notification(&make_id(&test_env.env, 1)).creator, creator);
+    assert_eq!(
+        client.get_notification(&make_id(&test_env.env, 1)).creator,
+        creator
+    );
 }
 
 #[test]
@@ -188,7 +187,8 @@ fn test_batch_over_max_size_fails() {
     let creator = test_env.users.get(0).unwrap().clone();
 
     let (ids, ttls, titles, priorities) = batch_args(&test_env.env, 51, 16);
-    let result = client.try_batch_schedule_notifications(&ids, &creator, &ttls, &titles, &priorities);
+    let result =
+        client.try_batch_schedule_notifications(&ids, &creator, &ttls, &titles, &priorities);
     assert!(
         result.is_err(),
         "a batch larger than MAX_BATCH_SIZE must be rejected"
@@ -202,7 +202,8 @@ fn test_batch_rejects_oversized_title() {
     let creator = test_env.users.get(0).unwrap().clone();
 
     let (ids, ttls, titles, priorities) = batch_args(&test_env.env, 1, 257);
-    let result = client.try_batch_schedule_notifications(&ids, &creator, &ttls, &titles, &priorities);
+    let result =
+        client.try_batch_schedule_notifications(&ids, &creator, &ttls, &titles, &priorities);
     assert!(
         result.is_err(),
         "a batch entry whose title exceeds MAX_TOPIC_LEN must be rejected"

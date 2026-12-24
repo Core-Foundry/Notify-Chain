@@ -1,6 +1,6 @@
 ## Unreleased
 
-- Add event record archival retrieval interface — `GET /api/events/records/:eventId` — querying active (`processed_events`) and archived (`notification_archive`) event records through a consistent retrieval abstraction with an explicit `origin`/`archived` discriminator and `archivedAt` on archived results, backed by injected `ActiveEventRecordReader`/`ArchivedEventRecordReader` interfaces and 25 unit tests covering all acceptance criteria (#1319).
+- Add adaptive Stellar RPC rate-limit handling: HTTP 429 / provider throttle detection, `Retry-After` honouring with a clamp, jittered exponential backoff between endpoint retries, adaptive poll-interval widening and recovery, and `rpcThrottle` snapshots on `GET /api/indexing/health` and `GET /api/status` (#1255).
 - Add version-checked modification for pending scheduled notifications.
 - Add configurable overdue schedule recovery policies: execute, expire, or require operator intervention.
 - Add explicit contract event schema versioning (`get_event_schema_version`, `_v<N>` event names) and listener version handling (#1122). See `docs/EVENT_SCHEMA_VERSIONING.md`.

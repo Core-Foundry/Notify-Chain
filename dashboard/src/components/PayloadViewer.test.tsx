@@ -35,7 +35,7 @@ describe('PayloadViewer (#1282)', () => {
       // Root node is expanded; inner is not.
       expect(screen.queryByText(/"hello"/)).not.toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: /outer/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^outer\s*:/i }));
       expect(screen.getByText('"hello"')).toBeInTheDocument();
     });
 
@@ -44,6 +44,17 @@ describe('PayloadViewer (#1282)', () => {
       fireEvent.click(screen.getByRole('button', { name: /copy original payload/i }));
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(payload);
       expect(await screen.findByText('Original payload copied')).toBeInTheDocument();
+    });
+
+    it('copies an individual nested field value', async () => {
+      const nested = JSON.stringify({ outer: { inner: 'hello' } }, null, 2);
+      render(<PayloadViewer value={nested} label="payload" />);
+
+      fireEvent.click(screen.getByRole('button', { name: /^outer\s*:/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Copy field payload.outer.inner' }));
+
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith('hello');
+      expect(await screen.findByText('Field copied: payload.outer.inner')).toBeInTheDocument();
     });
   });
 

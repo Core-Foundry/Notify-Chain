@@ -15,15 +15,33 @@
  *   compatibility check: either `compatible`, `unsupported` (the contract
  *   version has no snapshot registered), or `incompatible` (a registered
  *   snapshot was found but field-level mismatches exist).
+ * - An *event schema identifier* is a stable, human-readable string of the
+ *   form `<event>/v<major>` (for example `task/v1`, `submission/v1`) that
+ *   identifies the structure expected for a single contract event. Downstream
+ *   consumers can use it to detect schema changes without inspecting fields.
+ *
+ * Schema identifier rules
+ * -----------------------
+ * - Identifiers are derived from the event name plus a positive integer major
+ *   version: `deriveSchemaIdentifier('task', 1) === 'task/v1'`.
+ * - A schema change that alters the expected structure must bump the major
+ *   version (e.g. `task/v1` → `task/v2`), making the change distinguishable.
+ * - Legacy events that carry no identifier are treated as version `1`
+ *   (`LEGACY_SCHEMA_VERSION`), providing a compatibility path for existing
+ *   consumers.
  *
  * Usage
  * -----
  * ```ts
  * const registry = new ContractVersionRegistry();
  * registry.register(1, snapshot_v1);
+ * registry.registerSchemaIdentifier('task/v1', 1);
  *
  * const result = registry.resolveSchema(1);
  * // → { status: 'found', snapshot: snapshot_v1 }
+ *
+ * const id = registry.resolveSchemaIdentifier('task', 1);
+ * // → 'task/v1'
  *
  * const diag = registry.diagnose(contractEvents, 1);
  * // → { status: 'compatible', contractVersion: 1, breakingChanges: [], ... }
@@ -37,12 +55,56 @@ import { checkSchemaCompatibility } from './compatibility-check';
 // Public types
 // ---------------------------------------------------------------------------
 
+/**
+ * Major schema version assumed for legacy events that do not carry an explicit
+ * schema identifier. Preserves backwards compatibility for existing consumers.
+ */
+export const LEGACY_SCHEMA_VERSION = 1;
+
+/**
+ * Build the canonical schema identifier for an event at a given major version.
+ *
+ * @example deriveSchemaIdentifier('task', 1) // 'task/v1'
+ */
+export function deriveSchemaIdentifier(eventName: string, majorVersion: number): string {
+  if (!eventName || typeof eventName !== 'string') {
+    throw new Error(
+      `ContractVersionRegistry: eventName must be a non-empty string, got ${String(eventName)}`,
+    );
+  }
+  if (!Number.isInteger(majorVersion) || majorVersion < 1) {
+    throw new Error(
+      `ContractVersionRegistry: majorVersion must be a positive integer, got ${majorVersion}`,
+    );
+  }
+  return `${eventName}/v${majorVersion}`;
+}
+
+/**
+ * Parse a schema identifier into its event name and major version.
+ * Returns `null` when the identifier is malformed.
+ */
+export function parseSchemaIdentifier(
+  identifier: string,
+): { eventName: string; majorVersion: number } | null {
+  const match = /^(.+)\/v(\d+)$/.exec(identifier);
+  if (!match) return null;
+  const majorVersion = Number(match[2]);
+  if (!Number.isInteger(majorVersion) || majorVersion < 1) return null;
+  return { eventName: match[1], majorVersion };
+}
+
 /** A complete schema snapshot keyed by event name for one contract version. */
 export interface VersionedSchemaSnapshot {
   /** The contract version this snapshot covers (matches on-chain `version()`). */
   contractVersion: number;
   /** Full event definitions expected for this version. */
   events: OffConsumerEventSchema[];
+  /**
+   * Optional explicit schema identifiers for this snapshot, keyed by event
+   * name. When omitted, identifiers are derived as `<event>/v1`.
+   */
+  schemaIdentifiers?: Record<string, string>;
 }
 
 /** Result of resolving a schema for a given contract version. */
@@ -83,6 +145,8 @@ export interface VersionDiagnostic {
  */
 export class ContractVersionRegistry {
   private readonly snapshots = new Map<number, VersionedSchemaSnapshot>();
+  /** Maps schema identifier (e.g. `task/v1`) → contract version. */
+  private readonly schemaIdentifiers = new Map<string, number>();
 
   // -------------------------------------------------------------------------
   // Registration
@@ -112,11 +176,43 @@ export class ContractVersionRegistry {
   }
 
   /**
-   * Remove the snapshot for a specific contract version.
+   * Associate an explicit schema identifier (e.g. `task/v1`) with a contract
+   * version. The contract version must already be registered.
+   *
+   * @throws {Error} if the identifier is malformed or the version is unknown.
+   */
+  registerSchemaIdentifier(identifier: string, contractVersion: number): this {
+    if (!parseSchemaIdentifier(identifier)) {
+      throw new Error(
+        `ContractVersionRegistry: malformed schema identifier "${identifier}". ` +
+          `Expected the form "<event>/v<major>" (e.g. "task/v1").`,
+      );
+    }
+    if (!this.snapshots.has(contractVersion)) {
+      throw new Error(
+        `ContractVersionRegistry: cannot register schema identifier "${identifier}" ` +
+          `for unregistered contract version ${contractVersion}.`,
+      );
+    }
+    this.schemaIdentifiers.set(identifier, contractVersion);
+    return this;
+  }
+
+  /**
+   * Remove the snapshot for a specific contract version, along with any schema
+   * identifiers pointing at it.
    * Returns `true` if a snapshot was found and removed, `false` otherwise.
    */
   deregister(contractVersion: number): boolean {
-    return this.snapshots.delete(contractVersion);
+    const removed = this.snapshots.delete(contractVersion);
+    if (removed) {
+      for (const [identifier, version] of this.schemaIdentifiers) {
+        if (version === contractVersion) {
+          this.schemaIdentifiers.delete(identifier);
+        }
+      }
+    }
+    return removed;
   }
 
   // -------------------------------------------------------------------------
@@ -135,6 +231,62 @@ export class ContractVersionRegistry {
    */
   has(contractVersion: number): boolean {
     return this.snapshots.has(contractVersion);
+  }
+
+  /**
+   * Returns all registered schema identifiers in ascending order.
+   */
+  registeredSchemaIdentifiers(): string[] {
+    return [...this.schemaIdentifiers.keys()].sort();
+  }
+
+  /**
+   * Resolve the schema identifier for a given event name and contract version.
+   *
+   * Resolution order:
+   * 1. An explicitly registered identifier for the version (via
+   *    `registerSchemaIdentifier` or `snapshot.schemaIdentifiers`).
+   * 2. A derived identifier `<event>/v<LEGACY_SCHEMA_VERSION>` for legacy
+   *    events without an explicit identifier.
+   *
+   * Returns `null` when no snapshot is registered for `contractVersion`.
+   */
+  resolveSchemaIdentifier(eventName: string, contractVersion: number): string | null {
+    const snapshot = this.snapshots.get(contractVersion);
+    if (!snapshot) return null;
+
+    const explicit = snapshot.schemaIdentifiers?.[eventName];
+    if (explicit) return explicit;
+
+    for (const [identifier, version] of this.schemaIdentifiers) {
+      if (version !== contractVersion) continue;
+      const parsed = parseSchemaIdentifier(identifier);
+      if (parsed && parsed.eventName === eventName) {
+        return identifier;
+      }
+    }
+
+    // Compatibility path: legacy events without identifiers default to v1.
+    return deriveSchemaIdentifier(eventName, LEGACY_SCHEMA_VERSION);
+  }
+
+  /**
+   * Resolve the contract version associated with a schema identifier.
+   * Returns `null` when the identifier is unknown or malformed.
+   */
+  resolveVersionForSchemaIdentifier(identifier: string): number | null {
+    const direct = this.schemaIdentifiers.get(identifier);
+    if (direct !== undefined) return direct;
+
+    const parsed = parseSchemaIdentifier(identifier);
+    if (!parsed) return null;
+
+    for (const [version, snapshot] of this.snapshots) {
+      if (snapshot.schemaIdentifiers?.[parsed.eventName] === identifier) {
+        return version;
+      }
+    }
+    return null;
   }
 
   /**
@@ -224,10 +376,12 @@ export class ContractVersionRegistry {
   }
 
   /**
-   * Clear all registered snapshots. Primarily useful in test teardowns.
+   * Clear all registered snapshots and schema identifiers. Primarily useful in
+   * test teardowns.
    */
   clear(): void {
     this.snapshots.clear();
+    this.schemaIdentifiers.clear();
   }
 }
 

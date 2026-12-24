@@ -44,6 +44,7 @@ import {
   SqliteApiIdempotencyStore,
 } from './services/api-idempotency-service';
 import { DestinationService } from './services/destination-service';
+import { TenantUsageService } from './services/tenant-usage-service';
 import { SecurityAuditService } from './services/security-audit';
 import {
   EventRecordRetrievalService,
@@ -213,6 +214,8 @@ async function main() {
       );
       notificationAPI.setScheduleAuditTrail(scheduleAudit);
       notificationAPI.setDestinationService(destinationService);
+      const tenantUsageService = new TenantUsageService(db);
+      notificationAPI.setTenantUsageService(tenantUsageService);
 
       const legacyTemplateRepo = new TemplateRepository(db);
       legacyTemplateService = new TemplateService(legacyTemplateRepo);
@@ -232,6 +235,7 @@ async function main() {
         undefined,
         deliveryReceiptRepository,
       );
+      (scheduler as any).setTenantUsageService?.(tenantUsageService);
       await scheduler.start();
       logger.info('Notification scheduler started successfully');
 
