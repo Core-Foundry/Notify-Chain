@@ -15,6 +15,7 @@ import { DestinationOverviewPanel } from './components/DestinationOverviewPanel'
 import { RpcBenchmarkPage } from './pages/RpcBenchmarkPage';
 import { NotificationDestinationsPage } from './pages/NotificationDestinationsPage';
 import { ContractDetailPage } from './pages/ContractDetailPage';
+import { ContractComparisonPage } from './pages/ContractComparisonPage';
 import { AuditHistoryPage } from './pages/AuditHistoryPage';
 import { TransactionTracePage } from './pages/TransactionTracePage';
 import { BookmarksPage } from './pages/BookmarksPage';
@@ -373,6 +374,12 @@ function renderPanel(tab: Tab) {
       );
     }
 
+    case 'contract-comparison':
+      return (
+        <ErrorBoundary section="Contract Comparison">
+          <ContractComparisonPage />
+        </ErrorBoundary>
+      );
     case 'event-detail': {
       const hash = window.location.hash.slice(1);
       const params = new URLSearchParams(hash.split('?')[1] || '');

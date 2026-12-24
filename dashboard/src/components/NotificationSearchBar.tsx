@@ -3,6 +3,7 @@ import { useEventStore } from '../store/eventStore';
 import { useEventFilters } from '../hooks/useEventSelectors';
 import { useDebounce } from '../hooks/useDebounce';
 import type { NotificationReadFilter } from '../types/event';
+import { isDateRangeValid } from './DateRangeFilter';
 
 const STATUS_OPTIONS: { value: NotificationReadFilter; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -118,6 +119,7 @@ export const NotificationSearchBar = memo(function NotificationSearchBar() {
           max={filters.dateTo || undefined}
           onChange={(e) => setDateFrom(e.target.value)}
           aria-label="Filter from date"
+          aria-invalid={!isDateRangeValid({ from: filters.dateFrom, to: filters.dateTo })}
         />
       </div>
 
@@ -133,8 +135,19 @@ export const NotificationSearchBar = memo(function NotificationSearchBar() {
           min={filters.dateFrom || undefined}
           onChange={(e) => setDateTo(e.target.value)}
           aria-label="Filter to date"
+          aria-invalid={!isDateRangeValid({ from: filters.dateFrom, to: filters.dateTo })}
         />
       </div>
+
+      {!isDateRangeValid({ from: filters.dateFrom, to: filters.dateTo }) && (
+        <p
+          className="notif-search__date-error"
+          role="alert"
+          aria-live="polite"
+        >
+          End date must be on or after start date.
+        </p>
+      )}
 
       {/* Clear all */}
       {(inputValue ||

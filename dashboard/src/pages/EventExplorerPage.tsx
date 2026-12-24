@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { EventFiltersBar } from '../components/EventFiltersBar';
 import { SavedQueriesPanel } from '../components/SavedQueriesPanel';
@@ -24,6 +25,7 @@ import {
 } from '../utils/dashboardWidgetLayout';
 import { DashboardActivityTimeline } from '../components/DashboardActivityTimeline';
 import { DashboardViewPreferences } from '../components/DashboardViewPreferences';
+import { RefreshPreferences } from '../components/RefreshPreferences';
 import { WatchlistPanel } from '../components/WatchlistPanel';
 import { EventCalendarHeatmap } from '../components/EventCalendarHeatmap';
 import { TransactionHashSearch } from '../components/TransactionHashSearch';
@@ -35,12 +37,26 @@ import {
 } from '../hooks/useEventSelectors';
 import { useEventStore } from '../store/eventStore';
 import { fetchEvents, fetchStatus, type ContractStatus } from '../services/eventsApi';
+import { resolveIndexingHealthUrl } from '../services/indexingHealthApi';
+import { resolveNotificationHealthUrl } from '../services/notificationHealthApi';
+import { generateMockEvents } from '../utils/eventData';
+import { restoreWalletSession } from '../services/wallet';
+import type { BlockchainEvent } from '../types/event';
+import { useWalletAccountSync } from '../hooks/useWalletAccountSync';
+import { EVENT_ID_PARAM, resolveEventRoute } from '../utils/eventUrlState';
 import {
   computeEventActivity,
   DEFAULT_EVENT_ACTIVITY_RANGE,
   EVENT_ACTIVITY_RANGES,
   type EventActivityRange,
 } from '../utils/eventActivityData';
+import {
+  DEFAULT_DASHBOARD_PREFERENCES,
+  loadDashboardPreferences,
+  saveDashboardPreferences,
+  type DashboardPreferences,
+  type RefreshIntervalMs,
+} from '../utils/dashboardPreferences';
 import { resolveIndexingHealthUrl } from '../services/indexingHealthApi';
 import { resolveNotificationHealthUrl } from '../services/notificationHealthApi';
 import { generateMockEvents } from '../utils/eventData';
@@ -53,7 +69,6 @@ import { buildEventDetailHash, EVENT_ID_PARAM, resolveEventRoute } from '../util
 const DEFAULT_EVENT_COUNT = 5000;
 const DEFAULT_LIMIT = 12;
 const API_URL = import.meta.env.VITE_EVENTS_API_URL ?? 'http://localhost:8787/api/events';
-const POLL_INTERVAL_MS = 15_000;
 const LISTENER_BASE_URL = API_URL.replace('/api/events', '');
 const INDEXING_HEALTH_URL =
   import.meta.env.VITE_INDEXING_HEALTH_URL ?? resolveIndexingHealthUrl(API_URL);
@@ -107,6 +122,12 @@ export function EventExplorerPage() {
     useState<DashboardWidgetLayout>(loadDashboardWidgetLayout);
   // Event id from a shared link that does not match any loaded event (#1153).
   const [missingEventId, setMissingEventId] = useState<string | null>(null);
+
+  // Stable ref so the polling effect can read the latest interval without
+  // needing to be torn down and re-created every time the user changes it.
+  const refreshIntervalRef = useRef<RefreshIntervalMs>(
+    loadDashboardPreferences().refreshIntervalMs,
+  );
 
   const events = useEventStore((state) => state.events);
   const setEvents = useEventStore((state) => state.setEvents);
@@ -187,7 +208,10 @@ export function EventExplorerPage() {
 
     // Poll for status updates so delivered/failed notifications are reflected
     // without requiring a manual page refresh.
-    const intervalId = setInterval(async () => {
+    // The interval respects the user's refresh preference (#1286); when the
+    // preference is 0 (manual only) no background polling is registered.
+    async function runRefresh() {
+      if (cancelled) return;
       setIsRefreshing(true);
       setRefreshError(null);
       try {
@@ -209,10 +233,26 @@ export function EventExplorerPage() {
           setIsRefreshing(false);
         }
       }
-    }, POLL_INTERVAL_MS);
+    }
+
+    // Use a recursive setTimeout so we always read the latest interval value
+    // from the ref rather than capturing the initial value in a setInterval.
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    function scheduleNext() {
+      const interval = refreshIntervalRef.current;
+      if (interval > 0) {
+        timeoutId = setTimeout(() => {
+          void runRefresh().then(scheduleNext);
+        }, interval);
+      }
+    }
+
+    scheduleNext();
 
     return () => {
       cancelled = true;
+      if (timeoutId !== null) clearTimeout(timeoutId);
       clearInterval(intervalId);
     };
   }, [lastFetchedAt, markSyncFailure, markSyncSuccess, setError, setEvents, setLoading]);
@@ -467,6 +507,38 @@ export function EventExplorerPage() {
     [activityRange, eventActivity.buckets, isInitialLoading],
   );
 
+      <DashboardViewPreferences
+        preferences={dashboardPreferences}
+        onChange={(preferences) => {
+          setDashboardPreferences(preferences);
+          saveDashboardPreferences(preferences);
+          // Keep the interval ref in sync so the next scheduled fetch uses
+          // the updated value without restarting the polling effect (#1286).
+          refreshIntervalRef.current = preferences.refreshIntervalMs;
+        }}
+        onReset={() => {
+          const defaults = {
+            ...DEFAULT_DASHBOARD_PREFERENCES,
+            visibleColumns: [...DEFAULT_DASHBOARD_PREFERENCES.visibleColumns],
+          };
+          setDashboardPreferences(defaults);
+          saveDashboardPreferences(defaults);
+          setSortBy(defaults.defaultSort);
+          refreshIntervalRef.current = defaults.refreshIntervalMs;
+        }}
+      />
+
+      <RefreshPreferences
+        intervalMs={dashboardPreferences.refreshIntervalMs}
+        isRefreshing={isRefreshing}
+        onIntervalChange={(interval) => {
+          const updated = { ...dashboardPreferences, refreshIntervalMs: interval };
+          setDashboardPreferences(updated);
+          saveDashboardPreferences(updated);
+          refreshIntervalRef.current = interval;
+        }}
+        onManualRefresh={() => void handleRetry()}
+      />
   // Widget rendering follows the operator's saved order/visibility (#1280).
   const widgetRenderers: Record<DashboardWidgetId, () => ReactNode> = useMemo(
     () => ({
