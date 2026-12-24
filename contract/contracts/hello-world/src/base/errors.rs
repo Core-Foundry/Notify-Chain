@@ -128,21 +128,14 @@ pub enum Error {
     NotInitialized = 46,
     /// Triggered when `initialize_admin` is called more than once.
     AlreadyInitialized = 47,
-    /// Triggered when accepting a group membership invitation whose
-    /// `expires_at` timestamp has been reached or passed.
-    InvitationExpired = 48,
-    /// Triggered when a submission review status update requests a transition
-    /// that is not permitted from the submission's current status.
-    InvalidReviewTransition = 49,
-    /// Triggered when a variable-length input (string, collection, or page
-    /// request) exceeds its documented maximum size. See `base::constants`
-    /// and `MAX_ENUMERATION_PAGE_SIZE` in autoshare_logic.
-    PayloadExceedsMaxLength = 50,
-    /// Triggered when pausing an already-paused subscription, or consuming
-    /// usage from a paused one.
-    SubscriptionPaused = 49,
-    /// Triggered when resuming a subscription that is not paused.
-    SubscriptionNotPaused = 50,
+    /// Triggered when a configured membership capacity is zero or above
+    /// `MAX_MEMBER_COUNT`.
+    InvalidMemberCapacity = 49,
+    /// Triggered when a membership change would exceed the group's configured
+    /// capacity, or a new capacity is below the current member count.
+    MemberCapacityExceeded = 50,
+    /// Triggered when a subscription plan reference is unknown or malformed.
+    InvalidPlanReference = 51,
 }
 
 // Aliases kept for backward source compatibility — callers that already reference
@@ -193,6 +186,9 @@ pub fn from_code(code: u32) -> Option<Error> {
         20 => Some(Error::InsufficientContractBalance),
         21 => Some(Error::NameTooLong),
         22 => Some(Error::TooManyMembers),
+        49 => Some(Error::InvalidMemberCapacity),
+        50 => Some(Error::MemberCapacityExceeded),
+        51 => Some(Error::InvalidPlanReference),
         23 => Some(Error::NotificationExpired),
         24 => Some(Error::InvalidExpirationDuration),
         25 => Some(Error::NotificationNotExpired),

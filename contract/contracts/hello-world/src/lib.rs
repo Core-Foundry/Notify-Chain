@@ -28,6 +28,7 @@ pub mod interfaces {
 
 // 2. Declare the main logic files where the functions are implemented
 mod autoshare_logic;
+mod group_config_logic;
 mod channel_logic;
 mod idempotency_logic;
 mod invitation_logic;
@@ -237,74 +238,62 @@ impl AutoShareContract {
         autoshare_logic::add_group_member(env, id, caller, address, percentage)
     }
 
-    // ============================================================================
-    // Group Membership Invitations
-    // ============================================================================
+    // ---- Group configuration (#1341, #1342, #1343) ----
 
-    /// Issues a group membership invitation carrying an expiry timestamp.
-    ///
-    /// Only the group creator may invite. `expires_at` is an absolute ledger
-    /// timestamp; acceptance at or after it is rejected with
-    /// `InvitationExpired`. The invitation's `percentage` plus the group's
-    /// current member percentages must sum to 100.
-    /// Emits an `InvitationCreated` event on success.
-    pub fn create_invitation(
-        env: Env,
-        invitation_id: BytesN<32>,
-        group_id: BytesN<32>,
-        caller: Address,
-        invitee: Address,
-        percentage: u32,
-        expires_at: u64,
-    ) -> Result<(), base::errors::Error> {
-        invitation_logic::create_invitation(
-            env,
-            invitation_id,
-            group_id,
-            caller,
-            invitee,
-            percentage,
-            expires_at,
-        )
-    }
-
-    /// Returns the stored invitation for `invitation_id`, or `None`.
-    pub fn get_invitation(env: Env, invitation_id: BytesN<32>) -> Option<base::types::Invitation> {
-        invitation_logic::get_invitation(env, invitation_id)
-    }
-
-    /// Accepts an outstanding group membership invitation.
-    ///
-    /// The invitee must authenticate and accept before the invitation's
-    /// `expires_at` ledger timestamp; expired invitations are rejected with
-    /// `InvitationExpired`. On success the invitee joins the group with the
-    /// invitation's recorded percentage, the invitation is consumed, and an
-    /// `InvitationAccepted` event is emitted.
-    pub fn accept_invitation(
-        env: Env,
-        invitation_id: BytesN<32>,
-        caller: Address,
-    ) -> Result<(), base::errors::Error> {
-        invitation_logic::accept_invitation(env, invitation_id, caller)
-    }
-
-    // ============================================================================
-    // Group Membership Withdrawal
-    // ============================================================================
-
-    /// Lets an eligible group member withdraw their own membership.
-    ///
-    /// The caller must be a current member of the group. Withdrawal is blocked
-    /// while the group still holds unsettled subscription credits
-    /// (`usage_count > 0`); see `withdraw_from_group` for the documented rule.
-    /// The withdrawing member's payout percentage is redistributed across the
-    /// remaining members. Emits a `GroupMemberWithdrawn` event.
-    pub fn withdraw_from_group(
+    /// Sets the group's membership capacity (creator only; 1..=50).
+    pub fn set_member_capacity(
         env: Env,
         id: BytesN<32>,
-        member: Address,
+        caller: Address,
+        capacity: u32,
     ) -> Result<(), base::errors::Error> {
-        autoshare_logic::withdraw_from_group(env, id, member)
+        group_config_logic::set_member_capacity(env, id, caller, capacity)
+    }
+
+    /// Effective membership capacity (50 unless configured).
+    pub fn get_member_capacity(env: Env, id: BytesN<32>) -> u32 {
+        group_config_logic::get_member_capacity(env, id)
+    }
+
+    /// Registers a subscription plan with a metadata reference (admin only).
+    pub fn register_plan(
+        env: Env,
+        admin: Address,
+        plan_id: u32,
+        name: String,
+        metadata_ref: String,
+    ) -> Result<(), base::errors::Error> {
+        group_config_logic::register_plan(env, admin, plan_id, name, metadata_ref)
+    }
+
+    /// Plan metadata, if registered.
+    pub fn get_plan(env: Env, plan_id: u32) -> Option<group_config_logic::SubscriptionPlan> {
+        group_config_logic::get_plan(env, plan_id)
+    }
+
+    /// Associates a registered plan with a group's subscription (creator only).
+    pub fn set_group_plan(
+        env: Env,
+        id: BytesN<32>,
+        caller: Address,
+        plan_id: u32,
+    ) -> Result<(), base::errors::Error> {
+        group_config_logic::set_group_plan(env, id, caller, plan_id)
+    }
+
+    /// Plan id retained on the group's subscription record.
+    pub fn get_group_plan(env: Env, id: BytesN<32>) -> Option<u32> {
+        group_config_logic::get_group_plan(env, id)
+    }
+
+    /// Last operation sequence number issued for the group (0 if none).
+    pub fn get_operation_sequence(env: Env, id: BytesN<32>) -> u64 {
+        group_config_logic::get_operation_sequence(env, id)
+    }
+
+    /// State schema version implemented by this contract build.
+    pub fn get_current_schema_version(_env: Env) -> u32 {
+        autoshare_logic::CURRENT_STATE_SCHEMA_VERSION
     }
 
     /// Deactivates a channel (group). Callable by the creator or the contract
@@ -1667,6 +1656,7 @@ mod tests {
     mod preferences_test;
     mod revocation_test;
     mod schema_version_test;
+    mod group_config_test;
     mod state_snapshot_test;
     mod storage_lifecycle_test;
     mod storage_optimization_test;
