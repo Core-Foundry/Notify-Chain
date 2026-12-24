@@ -105,3 +105,35 @@ pub fn cancel_task(env: &Env, task_id: u64, poster: Address) {
     // Emit event
     events::emit_task_cancelled(env, task_id, &poster);
 }
+
+/// Configure how long the poster has to review each submission on a task.
+///
+/// Only the task poster may set it, and only while the task is still open and
+/// has no submissions, so the review window a contributor sees when they
+/// submit cannot be changed afterwards.
+pub fn set_review_period(env: &Env, task_id: u64, poster: Address, period: u64) {
+    if !storage::task_exists(env, task_id) {
+        panic_with_error!(env, Error::TaskNotFound);
+    }
+    let task = storage::get_task(env, task_id);
+    if task.poster != poster {
+        panic_with_error!(env, Error::Unauthorized);
+    }
+    if task.status != TaskStatus::Open || task.submission_count > 0 {
+        panic_with_error!(env, Error::InvalidTaskStatus);
+    }
+    if period < storage::MIN_REVIEW_PERIOD || period > storage::MAX_REVIEW_PERIOD {
+        panic_with_error!(env, Error::InvalidReviewPeriod);
+    }
+
+    storage::set_review_period(env, task_id, period);
+    events::emit_review_period_set(env, task_id, &poster, period);
+}
+
+/// Review period (seconds) for a task: the configured value, or the default.
+pub fn get_review_period(env: &Env, task_id: u64) -> u64 {
+    if !storage::task_exists(env, task_id) {
+        panic_with_error!(env, Error::TaskNotFound);
+    }
+    storage::get_review_period(env, task_id)
+}

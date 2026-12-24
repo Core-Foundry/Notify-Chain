@@ -24,31 +24,54 @@ const STATUS_CLASS: Record<TimelineStatus, string> = {
 
 function TimelineEntryItem({ entry }: { entry: TimelineEntry }) {
   const ts = new Date(entry.executionTime).getTime();
+  const isFailedAttempt = entry.status === 'FAILED' || entry.status === 'RETRY';
 
   return (
-    <li className="timeline__entry">
+    <li className={`timeline__entry${isFailedAttempt ? ' timeline__entry--failed' : ''}`}>
       <span className={`timeline__dot ${STATUS_CLASS[entry.status] ?? ''}`} aria-hidden="true" />
 
       <div className="timeline__entry-body">
+        <details className="timeline__entry-details">
+          <summary className="timeline__entry-header">
+            <span className="timeline__entry-label">
+              {STATUS_LABEL[entry.status] ?? entry.status}
+            </span>
+
+            {entry.attempt > 0 && (
+              <span className="timeline__entry-attempt">Attempt {entry.attempt}</span>
+            )}
+
+            {isFailedAttempt && <span className="timeline__failure-label">Failed attempt</span>}
+
+            <time className="timeline__entry-time" dateTime={entry.executionTime}>
+              {formatTimestamp(ts)}
+            </time>
+          </summary>
+
+          <div className="timeline__entry-details-body">
+            {entry.errorMessage && <p className="timeline__entry-error">{entry.errorMessage}</p>}
+
+            {entry.durationMs != null && (
+              <span className="timeline__entry-duration">Duration: {entry.durationMs} ms</span>
+            )}
+          </div>
+        </details>
+      </div>
+    </li>
+  );
+}
+
+function NotificationCreatedStage({ createdAt }: { createdAt: string }) {
+  return (
+    <li className="timeline__entry">
+      <span className="timeline__dot timeline__dot--created" aria-hidden="true" />
+      <div className="timeline__entry-body">
         <div className="timeline__entry-header">
-          <span className="timeline__entry-label">
-            {STATUS_LABEL[entry.status] ?? entry.status}
-          </span>
-
-          {entry.attempt > 0 && (
-            <span className="timeline__entry-attempt">Attempt {entry.attempt}</span>
-          )}
-
-          <time className="timeline__entry-time" dateTime={entry.executionTime}>
-            {formatTimestamp(ts)}
+          <span className="timeline__entry-label">Notification created</span>
+          <time className="timeline__entry-time" dateTime={createdAt}>
+            {formatTimestamp(createdAt)}
           </time>
         </div>
-
-        {entry.errorMessage && <p className="timeline__entry-error">{entry.errorMessage}</p>}
-
-        {entry.durationMs != null && (
-          <span className="timeline__entry-duration">{entry.durationMs} ms</span>
-        )}
       </div>
     </li>
   );
@@ -147,23 +170,7 @@ export function NotificationTimelineView() {
 
       {loading && <TimelineSkeleton />}
 
-      {!loading && timeline && timeline.entries.length === 0 && (
-        <EmptyState
-          className="empty-state--compact"
-          icon="📭"
-          title="No history entries"
-          description={`No delivery history found for notification #${timeline.notificationId}.`}
-        >
-          <p className="timeline-view__empty-sub">
-            Current status:{' '}
-            <strong>
-              {overallStatus ? (STATUS_LABEL[overallStatus] ?? overallStatus) : 'Unknown'}
-            </strong>
-          </p>
-        </EmptyState>
-      )}
-
-      {!loading && timeline && timeline.entries.length > 0 && (
+      {!loading && timeline && (
         <div className="timeline-view__results">
           <div className="timeline-view__summary">
             <span>
@@ -191,10 +198,18 @@ export function NotificationTimelineView() {
           </div>
 
           <ol className="timeline__list" aria-label="Notification history">
+            <NotificationCreatedStage createdAt={timeline.createdAt} />
             {timeline.entries.map((entry, idx) => (
-              <TimelineEntryItem key={idx} entry={entry} />
+              <TimelineEntryItem
+                key={`${entry.attempt}-${entry.executionTime}-${idx}`}
+                entry={entry}
+              />
             ))}
           </ol>
+
+          {timeline.entries.length === 0 && (
+            <p className="timeline__no-attempts">No delivery attempts have been recorded yet.</p>
+          )}
 
           {timeline.nextRetryAt && (
             <p className="timeline-view__next-retry">

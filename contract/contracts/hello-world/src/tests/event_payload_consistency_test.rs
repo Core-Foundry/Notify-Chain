@@ -135,13 +135,20 @@ fn test_notification_scheduled_all_priority_levels_preserved() {
         (13, NotificationPriority::Critical),
     ] {
         let id = make_id(&test_env.env, tag);
-        client.schedule_notification(&id, &creator, &3_600u64, &make_title(&test_env.env), &priority);
+        client.schedule_notification(
+            &id,
+            &creator,
+            &3_600u64,
+            &make_title(&test_env.env),
+            &priority,
+        );
 
         // Assert immediately after each call.
         assert_eq!(
             priority_of(&test_env.env, "notification_scheduled"),
             Some(priority),
-            "notification_scheduled priority must match the caller-specified priority {:?}", priority
+            "notification_scheduled priority must match the caller-specified priority {:?}",
+            priority
         );
     }
 }
@@ -176,7 +183,13 @@ fn test_notification_scheduled_not_emitted_on_duplicate_id() {
     let creator = test_env.users.get(0).unwrap().clone();
     let id = make_id(&test_env.env, 15);
 
-    client.schedule_notification(&id, &creator, &3_600u64, &make_title(&test_env.env), &NotificationPriority::Low);
+    client.schedule_notification(
+        &id,
+        &creator,
+        &3_600u64,
+        &make_title(&test_env.env),
+        &NotificationPriority::Low,
+    );
 
     // Second call with same id must be rejected.
     let result = client.try_schedule_notification(
@@ -288,7 +301,10 @@ fn test_notification_delivered_not_emitted_on_revoked_notification() {
     client.revoke_notification(&id, &creator);
 
     let result = client.try_confirm_notification_delivery(&id, &creator);
-    assert!(result.is_err(), "delivery of revoked notification must be rejected");
+    assert!(
+        result.is_err(),
+        "delivery of revoked notification must be rejected"
+    );
     assert!(
         find_event(&test_env.env, "notification_delivered").is_none(),
         "notification_delivered must not be emitted for a revoked notification"
@@ -370,7 +386,10 @@ fn test_notification_recalled_not_emitted_on_expired_notification() {
     test_env.env.ledger().set_timestamp(2_000);
 
     let result = client.try_recall_notification(&id, &creator);
-    assert!(result.is_err(), "recall on expired notification must be rejected");
+    assert!(
+        result.is_err(),
+        "recall on expired notification must be rejected"
+    );
     assert!(
         find_event(&test_env.env, "notification_recalled").is_none(),
         "notification_recalled must not be emitted for an expired notification"
@@ -396,7 +415,10 @@ fn test_notification_recalled_not_emitted_on_delivered_notification() {
     client.confirm_notification_delivery(&id, &creator);
 
     let result = client.try_recall_notification(&id, &creator);
-    assert!(result.is_err(), "recall of already-delivered notification must be rejected");
+    assert!(
+        result.is_err(),
+        "recall of already-delivered notification must be rejected"
+    );
     assert!(
         find_event(&test_env.env, "notification_recalled").is_none(),
         "notification_recalled must not be emitted for an already-delivered notification"
@@ -502,7 +524,10 @@ fn test_notification_revoked_not_emitted_on_expired_notification() {
     test_env.env.ledger().set_timestamp(2_000);
 
     let result = client.try_revoke_notification(&id, &creator);
-    assert!(result.is_err(), "revoke on expired notification must be rejected");
+    assert!(
+        result.is_err(),
+        "revoke on expired notification must be rejected"
+    );
     assert!(
         find_event(&test_env.env, "notification_revoked").is_none(),
         "notification_revoked must not be emitted for an expired notification"
@@ -602,7 +627,10 @@ fn test_notification_extended_not_emitted_on_lifetime_overflow() {
 
     // Any extension would exceed the max lifetime.
     let result = client.try_extend_notification_expiry(&id, &creator, &1u64);
-    assert!(result.is_err(), "extension beyond max lifetime must be rejected");
+    assert!(
+        result.is_err(),
+        "extension beyond max lifetime must be rejected"
+    );
     assert!(
         find_event(&test_env.env, "notification_extended").is_none(),
         "notification_extended must not be emitted when lifetime would exceed the protocol maximum"
@@ -679,7 +707,10 @@ fn test_notification_expired_not_emitted_before_expiry_time() {
 
     // Do NOT advance time — notification has not expired yet.
     let result = client.try_expire_notification(&id);
-    assert!(result.is_err(), "expire_notification before expiry must be rejected");
+    assert!(
+        result.is_err(),
+        "expire_notification before expiry must be rejected"
+    );
     assert!(
         find_event(&test_env.env, "notification_expired").is_none(),
         "notification_expired must not be emitted before the notification has expired"
@@ -730,11 +761,13 @@ fn test_batch_notifications_created_category_and_stored_notifications() {
         let stored = client.get_notification(&id);
         assert_eq!(
             stored.creator, creator,
-            "creator mismatch for batch item {}", i
+            "creator mismatch for batch item {}",
+            i
         );
         assert_eq!(
             stored.version, CURRENT_NOTIFICATION_VERSION,
-            "version mismatch for batch item {}", i
+            "version mismatch for batch item {}",
+            i
         );
     }
 }
@@ -780,13 +813,8 @@ fn test_batch_notifications_not_emitted_for_mismatched_lengths() {
     let mut prios: Vec<NotificationPriority> = Vec::new(&test_env.env);
     prios.push_back(NotificationPriority::Low);
 
-    let result = client.try_batch_schedule_notifications(
-        &ids,
-        &creator,
-        &empty_ttls,
-        &titles,
-        &prios,
-    );
+    let result =
+        client.try_batch_schedule_notifications(&ids, &creator, &empty_ttls, &titles, &prios);
     assert!(result.is_err(), "mismatched lengths must be rejected");
     assert!(
         find_event(&test_env.env, "batch_notifications_created").is_none(),
@@ -823,7 +851,10 @@ fn test_autoshare_created_group_category_and_active_state() {
 
     // Verify state after the event assertion.
     let stored = client.get(&id);
-    assert!(stored.is_active, "group must be active immediately after creation");
+    assert!(
+        stored.is_active,
+        "group must be active immediately after creation"
+    );
     assert_eq!(stored.creator, creator);
 }
 
@@ -858,7 +889,10 @@ fn test_group_deactivated_category_priority_and_inactive_state() {
 
     // Verify state after event assertion.
     let stored = client.get(&id);
-    assert!(!stored.is_active, "group must be inactive after deactivate_group");
+    assert!(
+        !stored.is_active,
+        "group must be inactive after deactivate_group"
+    );
 }
 
 /// `group_activated` must carry `NotificationCategory::Group` and the stored
@@ -893,7 +927,10 @@ fn test_group_activated_category_and_active_state() {
 
     // Verify state.
     let stored = client.get(&id);
-    assert!(stored.is_active, "group must be active after activate_group");
+    assert!(
+        stored.is_active,
+        "group must be active after activate_group"
+    );
 }
 
 // ── 9. admin events: category, priority and committed admin state ─────────────
@@ -921,7 +958,10 @@ fn test_admin_transferred_category_priority_and_new_admin_state() {
 
     // Verify state.
     let stored_admin = client.get_admin();
-    assert_eq!(stored_admin, new_admin, "get_admin() must return new admin after transfer_admin");
+    assert_eq!(
+        stored_admin, new_admin,
+        "get_admin() must return new admin after transfer_admin"
+    );
 }
 
 /// `admin_transferred` must NOT be emitted when the new admin equals the
@@ -1030,7 +1070,10 @@ fn test_notification_not_emitted_while_contract_is_paused() {
         &make_title(&test_env.env),
         &NotificationPriority::Medium,
     );
-    assert!(result.is_err(), "schedule_notification must fail while paused");
+    assert!(
+        result.is_err(),
+        "schedule_notification must fail while paused"
+    );
     assert!(
         find_event(&test_env.env, "notification_scheduled").is_none(),
         "notification_scheduled must not be emitted when the contract is paused"
@@ -1057,7 +1100,10 @@ fn test_contract_paused_category_priority_and_paused_state() {
     );
 
     // Verify state.
-    assert!(client.get_paused_status(), "contract must be paused after pause()");
+    assert!(
+        client.get_paused_status(),
+        "contract must be paused after pause()"
+    );
 }
 
 /// `contract_unpaused` must carry `NotificationCategory::Admin` and the
@@ -1077,7 +1123,10 @@ fn test_contract_unpaused_category_and_unpaused_state() {
     );
 
     // Verify state.
-    assert!(!client.get_paused_status(), "contract must be unpaused after unpause()");
+    assert!(
+        !client.get_paused_status(),
+        "contract must be unpaused after unpause()"
+    );
 }
 
 // ── 12. schema_version_set: event and stored version agree ───────────────────
@@ -1104,7 +1153,10 @@ fn test_schema_version_set_category_and_stored_version() {
 
     // Verify state.
     let stored = client.get_schema_version();
-    assert_eq!(stored, new_version, "get_schema_version must return the version that was set");
+    assert_eq!(
+        stored, new_version,
+        "get_schema_version must return the version that was set"
+    );
 }
 
 /// Setting an unsupported schema version must be rejected and must not emit
@@ -1115,7 +1167,10 @@ fn test_schema_version_set_not_emitted_for_unsupported_version() {
     let client = AutoShareContractClient::new(&test_env.env, &test_env.autoshare_contract);
 
     let result = client.try_set_schema_version(&test_env.admin, &999u32);
-    assert!(result.is_err(), "unsupported schema version must be rejected");
+    assert!(
+        result.is_err(),
+        "unsupported schema version must be rejected"
+    );
     assert!(
         find_event(&test_env.env, "schema_version_set").is_none(),
         "schema_version_set must not be emitted for an unsupported version"
@@ -1151,7 +1206,11 @@ fn test_ownership_transfer_initiated_category_priority_and_pending_state() {
 
     // Verify pending state.
     let pending = client.get_pending_owner();
-    assert_eq!(pending, Some(new_owner.clone()), "get_pending_owner must return the nominated address");
+    assert_eq!(
+        pending,
+        Some(new_owner.clone()),
+        "get_pending_owner must return the nominated address"
+    );
 }
 
 /// After `accept_ownership`, the new owner must be `get_admin()`, the pending
@@ -1180,8 +1239,16 @@ fn test_ownership_transferred_category_priority_and_final_state() {
     );
 
     // Verify state.
-    assert_eq!(client.get_admin(), new_owner, "get_admin must return the new owner after accept_ownership");
-    assert_eq!(client.get_pending_owner(), None, "pending owner must be cleared after accept_ownership");
+    assert_eq!(
+        client.get_admin(),
+        new_owner,
+        "get_admin must return the new owner after accept_ownership"
+    );
+    assert_eq!(
+        client.get_pending_owner(),
+        None,
+        "pending owner must be cleared after accept_ownership"
+    );
 }
 
 // ── 14. channel_metadata_updated: category and stored description ─────────────
@@ -1222,8 +1289,14 @@ fn test_channel_metadata_updated_category_and_stored_description() {
 
     // Verify stored metadata.
     let stored_meta = client.get_channel_metadata(&id);
-    assert_eq!(stored_meta.description, desc, "stored description must match the value passed to update_channel_metadata");
-    assert!(stored_meta.updated_at > 0, "updated_at must be non-zero after update");
+    assert_eq!(
+        stored_meta.description, desc,
+        "stored description must match the value passed to update_channel_metadata"
+    );
+    assert!(
+        stored_meta.updated_at > 0,
+        "updated_at must be non-zero after update"
+    );
 }
 
 /// `channel_metadata_updated` must NOT be emitted when a non-creator tries to
@@ -1246,7 +1319,8 @@ fn test_channel_metadata_updated_not_emitted_for_unauthorized_caller() {
     );
 
     let desc = String::from_str(&test_env.env, "Intruder update");
-    let result = client.try_update_channel_metadata(&id, &intruder, &desc, &Map::new(&test_env.env));
+    let result =
+        client.try_update_channel_metadata(&id, &intruder, &desc, &Map::new(&test_env.env));
     assert!(result.is_err(), "non-creator update must be rejected");
     assert!(
         find_event(&test_env.env, "channel_metadata_updated").is_none(),

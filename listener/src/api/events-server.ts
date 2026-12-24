@@ -7,6 +7,10 @@ import { preferenceStore } from '../store/preference-store';
 import { PreferencesUpdateInput } from '../types/preferences';
 import { NotificationAPI } from '../services/notification-api';
 import { ApiCredentialService } from '../services/api-credential-service';
+import {
+  rpcThrottleController,
+  type RpcThrottleSnapshot,
+} from '../services/rpc-throttle-controller';
 import { handleCredentialRoutes } from './credentials-api';
 import { authorizeRequest, principalClientId, type AuthPrincipal } from './api-key-auth';
 import {
@@ -25,6 +29,8 @@ import {
 } from '../utils/timezone';
 import logger from '../utils/logger';
 import { generateRequestId, resolveCorrelationId } from '../utils/request-id';
+import { getCorrelationId } from '../utils/correlation-context';
+import { runWithRequestCorrelation } from '../middleware/correlation';
 import { TemplateService } from '../services/template-service';
 import { handleTemplateRoutes } from './template-routes';
 import { sendOk, sendErr, sendJson, ErrorCode } from '../utils/response';
@@ -35,7 +41,6 @@ import {
   handleQueryTimeout,
   ApiError,
 } from './error-handler';
-import { applyRequestIdMiddleware } from '../middleware/request-id';
 import { validateContentType, getMimeType } from '../middleware/content-type';
 import { NotificationHistoryService } from '../services/notification-history';
 import { SearchSuggestionService } from '../services/search-suggestion';
@@ -257,6 +262,12 @@ interface IndexingHealthResponse {
    */
   processingDelayMs: number | null;
   lastIngestedAt: string | null;
+  /**
+   * Adaptive Stellar RPC throttle state (#1255): counters for detected
+   * provider rate-limit responses, the pause currently in force, and the
+   * effective poll interval. Null when adaptive handling is not configured.
+   */
+  rpcThrottle: RpcThrottleSnapshot | null;
   detail?: string;
 }
 
@@ -387,6 +398,7 @@ async function buildStatusResponse(options: EventsServerOptions): Promise<{
     error?: string;
   }>;
   timestamp: string;
+  rpcThrottle: RpcThrottleSnapshot | null;
 }> {
   const contractStatuses = await Promise.all(
     (options.contractAddresses ?? []).map(async (contractConfig) => {
@@ -401,6 +413,9 @@ async function buildStatusResponse(options: EventsServerOptions): Promise<{
   return {
     timestamp: new Date().toISOString(),
     contracts: contractStatuses,
+    rpcThrottle: rpcThrottleController.isEnabled()
+      ? rpcThrottleController.snapshot()
+      : null,
   };
 }
 
@@ -570,14 +585,17 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
           ? Number(process.env.API_RESPONSE_COMPRESSION_THRESHOLD_BYTES)
           : undefined),
     });
+  const server = http.createServer((req, res) => {
+    // Request-ID + correlation context (#686, #1305). This assigns (or
+    // validates+reuses) requestId and correlationId, echoes both response
+    // headers, and runs the entire request inside AsyncLocalStorage so every
+    // downstream log, error envelope, and background job shares the context.
+    void runWithRequestCorrelation(req, res, async (context) => {
+    const { requestId, correlationId } = context;
     addSecurityHeaders(res, {
       isProduction: options.isProduction ?? process.env.NODE_ENV === 'production',
     });
 
-    // Request-ID middleware (#686): assigns (or validates+reuses) a requestId
-    // and resolves a correlationId for every request, stamping both onto the
-    // response headers. See listener/src/middleware/request-id.ts.
-    const { requestId, correlationId } = applyRequestIdMiddleware(req, res);
     const startTime = Date.now();
 
     // Start response-time tracking for this request (#491)
@@ -990,6 +1008,9 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         lastIngestedAt: ingestion.lastIngestedAt
           ? new Date(ingestion.lastIngestedAt).toISOString()
           : null,
+        rpcThrottle: rpcThrottleController.isEnabled()
+          ? rpcThrottleController.snapshot()
+          : null,
         detail: derived.detail ?? networkTip.errorDetail,
       };
 
@@ -1352,7 +1373,7 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         logger.warn('Rejected non-admin access to audit history', {
           requestId,
           correlationId,
-          actor: principal?.name ?? principal?.id ?? 'unknown',
+          actor: (principal ? principalClientId(principal) : undefined) ?? 'unknown',
         });
         sendErr(res, 403, 'Forbidden: administrator role required', ErrorCode.FORBIDDEN);
         return;
@@ -1414,7 +1435,7 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         );
 
         const records = rows.map((row) => {
-          const redacted = redactSensitiveFields(row) as Record<string, unknown>;
+          const redacted = redactValue(row) as Record<string, unknown>;
           const ts = redacted.timestamp;
           return {
             ...redacted,
@@ -1687,18 +1708,14 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
                     : NotificationType.WEBHOOK;
             }
           }
-          }
-
-          }
 
           let executeAt: Date;
-          let timezone: string = data.timeZone ?? 'UTC';
-          let metadata = data.metadata;
           // Normalized timezone reported back in the response (#1162). Local
           // schedules echo the IANA zone the client supplied; a plain
           // `executeAt` is already an absolute instant, stored and reported
           // in UTC.
           let timezone = 'UTC';
+          let metadata = data.metadata;
           if (data.timeZone != null || data.localDateTime != null) {
             if (typeof data.timeZone !== 'string' || typeof data.localDateTime !== 'string') {
               res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -2221,6 +2238,63 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         .catch((error) => {
           logger.error('Failed to release missed schedule', { error, requestId, correlationId, id });
           sendErr(res, 500, (error as Error).message, ErrorCode.INTERNAL_ERROR);
+        });
+      return;
+    }
+
+    // GET /api/notifications/dead-letter — list permanently failed notifications.
+    if (req.method === 'GET' && url.pathname === '/api/notifications/dead-letter') {
+      if (!requireApiKey()) return;
+      if (!options.notificationAPI) {
+        sendErr(res, 503, 'Scheduler not enabled', ErrorCode.SERVICE_UNAVAILABLE);
+        return;
+      }
+
+      options.notificationAPI
+        .getDeadLetterQueue()
+        .then((entries) => {
+          sendOk(res, 200, { entries, total: entries.length });
+        })
+        .catch((error) => {
+          logger.error('Failed to get dead-letter queue', {
+            error,
+            requestId,
+            correlationId,
+          });
+          handleOperationalError(res, error, { requestId, correlationId });
+        });
+      return;
+    }
+
+    // POST /api/notifications/dead-letter/:id/retry — manually reprocess one entry.
+    const deadLetterRetryMatch = url.pathname.match(
+      /^\/api\/notifications\/dead-letter\/(\d+)\/retry$/,
+    );
+    if (req.method === 'POST' && deadLetterRetryMatch) {
+      if (!requireApiKey()) return;
+      if (!options.notificationAPI) {
+        sendErr(res, 503, 'Scheduler not enabled', ErrorCode.SERVICE_UNAVAILABLE);
+        return;
+      }
+
+      const id = parseInt(deadLetterRetryMatch[1], 10);
+      options.notificationAPI
+        .retryDeadLetterNotification(id, requestId)
+        .then((requeued) => {
+          if (!requeued) {
+            sendErr(res, 404, 'Dead-letter entry not found', ErrorCode.NOT_FOUND);
+            return;
+          }
+          sendOk(res, 200, { id, requeued: true });
+        })
+        .catch((error) => {
+          logger.error('Failed to reprocess dead-letter entry', {
+            error,
+            requestId,
+            correlationId,
+            id,
+          });
+          handleOperationalError(res, error, { requestId, correlationId });
         });
       return;
     }
@@ -3022,6 +3096,18 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
     });
     sendErr(res, 404, 'Not found', ErrorCode.NOT_FOUND);
     responseTime.finish(req, res, requestId, 404);
+    }).catch((error) => {
+      const correlationId = getCorrelationId();
+      logger.error('Unhandled error in events server request', {
+        error: error instanceof Error ? error.message : String(error),
+        correlationId,
+      });
+      if (!res.headersSent) {
+        handleApiError(res, error, undefined, correlationId);
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
   });
 
   if (rateLimiter) {

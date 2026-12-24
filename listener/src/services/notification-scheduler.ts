@@ -16,6 +16,10 @@ import { DeliveryResult } from '../types/provider-capabilities';
 import { NotificationClaimLease, startClaimLease } from './notification-claim-lease';
 import { nextLocalOccurrence, readLocalSchedule } from './local-schedule';
 import { isWithinDeliveryWindow, nextDeliveryWindowOpening } from './delivery-window';
+import {
+  getNotificationAnalyticsAggregator,
+  NotificationAnalyticsAggregator,
+} from './notification-analytics-aggregator';
 
 /**
  * Background scheduler that processes scheduled notifications
@@ -39,6 +43,8 @@ export class NotificationScheduler {
    */
   private providerRegistry: ProviderRegistry;
   private deliveryReceiptRepository?: DeliveryReceiptRepository;
+  private readonly destinationDeliveryTimes = new Map<string, number[]>();
+  private readonly analytics: NotificationAnalyticsAggregator;
 
   constructor(
     repository: ScheduledNotificationRepository,
@@ -55,6 +61,7 @@ export class NotificationScheduler {
     this.processorId = config.processorId || uuidv4();
     this.batchValidator = batchValidator ?? new BatchValidationService();
     this.providerRegistry = providerRegistry ?? getProviderRegistry();
+    this.deliveryReceiptRepository = deliveryReceiptRepository;
     this.analytics = getNotificationAnalyticsAggregator();
   }
 
@@ -472,6 +479,10 @@ export class NotificationScheduler {
         }
       }
 
+      if (!(await this.isDestinationThroughputAvailable(notification, requestId, jobId))) {
+        return;
+      }
+
       // Execute notification based on type
       const deliveryResult = await this.executeNotification(notification, requestId);
       await this.recordDeliveryReceipt(notification, executionAttempt, deliveryResult);
@@ -589,6 +600,58 @@ export class NotificationScheduler {
         durationMs,
       });
     }
+  }
+
+  private async isDestinationThroughputAvailable(
+    notification: ScheduledNotification,
+    requestId: string,
+    jobId?: string,
+  ): Promise<boolean> {
+    const config = await this.repository.getDestinationThroughputConfig(notification.id!);
+    if (!config) return true;
+
+    const now = this.clock().getTime();
+    const recent = (this.destinationDeliveryTimes.get(config.destinationId) ?? []).filter(
+      (timestamp) => now - timestamp < config.deliveryIntervalMs,
+    );
+
+    if (recent.length >= config.deliveryLimit) {
+      const resumeAt = new Date(recent[0] + config.deliveryIntervalMs);
+      const reason = `Destination throughput limit reached (${config.deliveryLimit} deliveries per ${config.deliveryIntervalMs}ms)`;
+      const deferred = await this.repository.deferForThroughput(
+        notification.id!,
+        resumeAt,
+        reason,
+        requestId,
+      );
+      if (deferred) {
+        await this.repository.logExecution({
+          scheduledNotificationId: notification.id!,
+          executionAttempt: notification.retryCount + 1,
+          executionTime: new Date(),
+          status: 'RETRY',
+          errorMessage: reason,
+          durationMs: 0,
+        });
+        if (jobId) {
+          getJobMonitor().completeJob(jobId, {
+            notificationId: notification.id,
+            deferredUntil: resumeAt.toISOString(),
+          });
+        }
+        logger.info('Notification queued by destination throughput limit', {
+          requestId,
+          id: notification.id,
+          destinationId: config.destinationId,
+          resumeAt,
+        });
+      }
+      return false;
+    }
+
+    recent.push(now);
+    this.destinationDeliveryTimes.set(config.destinationId, recent);
+    return true;
   }
 
   private isInterventionReleased(notification: ScheduledNotification): boolean {

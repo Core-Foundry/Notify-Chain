@@ -279,6 +279,7 @@ Include:
 - [ ] Local tests completed (listener/dashboard/contracts as applicable)
 - [ ] Lint/format expectations satisfied
 - [ ] Documentation updated if behavior changes
+- [ ] Contract events checked with the [Soroban Event Integration Checklist](docs/SOROBAN_EVENT_INTEGRATION_CHECKLIST.md)
 
 ### 6.4 Keeping review smooth
 

@@ -3,6 +3,8 @@
 This guide documents common issues that arise during staging and production deployments of NotifyChain, including configuration mistakes, networking problems, contract deployment failures, and recovery procedures.
 
 > **Intended Audience**: DevOps engineers, deployment maintainers, and system administrators deploying NotifyChain to non-local environments.
+>
+> For verifying that a deployed contract address corresponds to the expected binary, version, and configuration, see [docs/CONTRACT_DEPLOYMENT_VERIFICATION.md](docs/CONTRACT_DEPLOYMENT_VERIFICATION.md).
 
 ---
 
@@ -556,6 +558,8 @@ tail -n 50 listener-logs.log | grep -i "discord\|webhook"
 ---
 
 ## 6. Stellar Network Integration
+
+> For contract-specific verification failures (wrong network passphrase, uninitialized admin, mismatched WASM hash, `NetworkMismatch` errors), see the dedicated **[Contract Deployment Verification Guide](docs/CONTRACT_DEPLOYMENT_VERIFICATION.md)**.
 
 ### ❌ Ledger timestamp is wrong or events have future timestamps
 

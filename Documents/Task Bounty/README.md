@@ -128,6 +128,9 @@ stellar contract deploy \
 
 ## 📖 Usage
 
+- Participant/contributor workflow: [PARTICIPANT_GUIDE.md](PARTICIPANT_GUIDE.md)
+
+
 ### Creating a Task
 
 ```rust
@@ -165,6 +168,36 @@ client.submit_work(
 // Approve and automatically pay contributor
 client.approve_submission(&task_id, &submission_id, &poster);
 ```
+
+For collaborative work, use `approve_submission_with_distribution`. Shares are
+specified in basis points (10,000 = 100%), must be positive, and must total
+exactly 10,000. Each recipient must have submitted work to the same task.
+Each recipient except the final one is rounded down to the token's smallest
+unit; the final recipient receives the remainder so the full reward is paid.
+The existing `approve_submission` method remains available and pays the
+submitting contributor the full reward.
+
+```rust
+let mut allocations = Vec::new(&env);
+allocations.push_back(RewardAllocation {
+    recipient: first_contributor.clone(),
+    percentage_bps: 7000,
+});
+allocations.push_back(RewardAllocation {
+    recipient: second_contributor.clone(),
+    percentage_bps: 3000,
+});
+
+client.approve_submission_with_distribution(
+    &task_id,
+    &submission_id,
+    &poster,
+    &allocations,
+);
+```
+
+All transfers and the approval state change execute atomically: if any payout
+fails, the full transaction (including earlier transfers) is reverted.
 
 ### Handling Disputes
 
@@ -333,6 +366,8 @@ Compare to Ethereum:
 
 ## 📚 Resources
 
+- [TaskBounty Contributor Workflow Handbook](./CONTRIBUTOR_WORKFLOW_HANDBOOK.md) -
+  discover tasks, submit work, track approval, receive rewards, and handle disputes
 - [Stellar Documentation](https://developers.stellar.org/)
 - [Soroban Documentation](https://soroban.stellar.org/docs)
 - [Stellar CLI](https://developers.stellar.org/docs/tools/developer-tools)

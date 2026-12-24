@@ -8,6 +8,7 @@ import {
   NotificationStatus,
   NotificationExecutionLog,
   DeadLetterQueueEntry,
+  DeadLetterRetryHistoryEntry,
   ScheduleRecoveryPolicy,
   RecurrenceRule,
 } from '../types/scheduled-notification';
@@ -21,6 +22,7 @@ import {
 } from './notification-stats-cache';
 import { calculateNextRun } from './recurrence';
 import { ScheduleAuditTrail } from './schedule-audit-trail';
+import { DestinationThroughputConfig } from '../types/destination';
 
 /**
  * Repository for scheduled notifications database operations
@@ -199,13 +201,6 @@ export class ScheduledNotificationRepository {
         lock_expires_at = ?,
         processing_started_at = ?
       WHERE id IN (
-        SELECT id FROM scheduled_notifications
-        WHERE status = ?
-          AND recovery_state IS NULL
-          AND execute_at <= ?
-          AND (next_retry_at IS NULL OR next_retry_at <= ?)
-        ORDER BY priority ASC, execute_at ASC
-        LIMIT ?
         WITH due AS (
           SELECT
             id,
@@ -218,6 +213,7 @@ export class ScheduledNotificationRepository {
             ) AS group_rank
           FROM scheduled_notifications
           WHERE status = ?
+            AND recovery_state IS NULL
             AND execute_at <= ?
             AND (next_retry_at IS NULL OR next_retry_at <= ?)
         ),
@@ -400,22 +396,6 @@ export class ScheduledNotificationRepository {
   /**
    * Mark notification as completed
    */
-  async markAsCompleted(id: number, requestId?: string): Promise<void> {
-    assertScheduleTransition(NotificationStatus.PROCESSING, NotificationStatus.COMPLETED);
-    const sql = `
-      UPDATE scheduled_notifications
-      SET 
-        status = ?,
-        processing_completed_at = ?,
-        updated_at = ?,
-        processor_id = NULL,
-        lock_expires_at = NULL
-      WHERE id = ?
-    `;
-
-    const now = new Date().toISOString();
-    await this.db.run(sql, [NotificationStatus.COMPLETED, now, now, id]);
-  }
   async markAsCompleted(
     id: number,
     requestId?: string,
@@ -601,6 +581,88 @@ export class ScheduledNotificationRepository {
     }
 
     return deferred;
+  }
+
+  /**
+   * Read the optional destination-specific outbound throughput configuration.
+   */
+  async getDestinationThroughputConfig(
+    scheduledNotificationId: number,
+  ): Promise<DestinationThroughputConfig | null> {
+    const row = await this.db.get<{
+      destination_id: string;
+      settings_json: string;
+    }>(
+      `SELECT d.id AS destination_id, d.settings_json
+       FROM scheduled_notification_destinations snd
+       JOIN destinations d ON d.id = snd.destination_id
+       WHERE snd.scheduled_notification_id = ?`,
+      [scheduledNotificationId],
+    );
+    if (!row) return null;
+
+    const settings = JSON.parse(row.settings_json || '{}') as Record<string, unknown>;
+    const deliveryLimit = Number(settings.deliveryLimit);
+    const deliveryIntervalMs = Number(settings.deliveryIntervalMs);
+    if (!settings.deliveryLimit && !settings.deliveryIntervalMs) return null;
+    if (
+      !Number.isInteger(deliveryLimit) ||
+      deliveryLimit < 1 ||
+      !Number.isInteger(deliveryIntervalMs) ||
+      deliveryIntervalMs < 1
+    ) {
+      throw new Error(`Invalid throughput configuration for destination '${row.destination_id}'`);
+    }
+
+    return {
+      destinationId: row.destination_id,
+      deliveryLimit,
+      deliveryIntervalMs,
+    };
+  }
+
+  /**
+   * Park a claimed notification for throughput throttling without consuming a retry.
+   */
+  async deferForThroughput(
+    id: number,
+    resumeAt: Date,
+    reason: string,
+    requestId?: string,
+  ): Promise<boolean> {
+    const now = new Date().toISOString();
+    const details = JSON.stringify({
+      code: 'DEFERRED_DESTINATION_THROUGHPUT',
+      reason,
+      deferredAt: now,
+      resumeAt: resumeAt.toISOString(),
+    });
+    const result = await this.db.run(
+      `UPDATE scheduled_notifications
+       SET status = ?, next_retry_at = ?, error_details = ?, updated_at = ?,
+           processor_id = NULL, lock_expires_at = NULL
+       WHERE id = ? AND status = ?`,
+      [
+        NotificationStatus.PENDING,
+        resumeAt.toISOString(),
+        details,
+        now,
+        id,
+        NotificationStatus.PROCESSING,
+      ],
+    );
+
+    if (result.changes > 0) {
+      this.statsCache.invalidate();
+      logger.info('Notification deferred by destination throughput limit', {
+        requestId,
+        id,
+        resumeAt: resumeAt.toISOString(),
+        reason,
+      });
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -822,6 +884,45 @@ export class ScheduledNotificationRepository {
       retry_count: number;
     }>(sql);
 
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const notificationIds = rows.map((row) => row.scheduled_notification_id);
+    const placeholders = notificationIds.map(() => '?').join(', ');
+    const historyRows = await this.db.all<{
+      scheduled_notification_id: number;
+      execution_attempt: number;
+      execution_time: string;
+      status: 'SUCCESS' | 'FAILED' | 'RETRY' | 'DEAD_LETTERED';
+      error_message: string | null;
+      response_data: string | null;
+      duration_ms: number | null;
+    }>(
+      `
+        SELECT scheduled_notification_id, execution_attempt, execution_time, status,
+          error_message, response_data, duration_ms
+        FROM notification_execution_log
+        WHERE scheduled_notification_id IN (${placeholders})
+        ORDER BY scheduled_notification_id, execution_attempt, execution_time
+      `,
+      notificationIds,
+    );
+
+    const historyByNotification = new Map<number, DeadLetterRetryHistoryEntry[]>();
+    for (const row of historyRows) {
+      const history = historyByNotification.get(row.scheduled_notification_id) ?? [];
+      history.push({
+        executionAttempt: row.execution_attempt,
+        executionTime: new Date(row.execution_time),
+        status: row.status,
+        errorMessage: row.error_message,
+        responseData: row.response_data,
+        durationMs: row.duration_ms,
+      });
+      historyByNotification.set(row.scheduled_notification_id, history);
+    }
+
     return rows.map((row) => ({
       id: row.id,
       originalNotificationId: row.scheduled_notification_id,
@@ -833,6 +934,7 @@ export class ScheduledNotificationRepository {
       createdAt: new Date(row.created_at),
       lastRetriedAt: row.last_retried_at ? new Date(row.last_retried_at) : null,
       retryCount: row.retry_count,
+      retryHistory: historyByNotification.get(row.scheduled_notification_id) ?? [],
     }));
   }
 
@@ -1061,7 +1163,6 @@ export class ScheduledNotificationRepository {
    */
   async updatePendingFields(
     id: number,
-    updates: { executeAt?: Date
     updates: { executeAt?: Date; priority?: number },
   ): Promise<boolean> {
     const sets: string[] = ['updated_at = ?'];

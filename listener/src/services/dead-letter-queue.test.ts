@@ -41,10 +41,37 @@ describe('Dead letter queue processing', () => {
       new Date(Date.now() + 5_000)
     );
 
+    await repository.logExecution({
+      scheduledNotificationId: notificationId,
+      executionAttempt: 1,
+      executionTime: new Date(),
+      status: 'FAILED',
+      errorMessage: 'temporary failure',
+    });
+    await repository.logExecution({
+      scheduledNotificationId: notificationId,
+      executionAttempt: 2,
+      executionTime: new Date(),
+      status: 'DEAD_LETTERED',
+      errorMessage: 'permanent failure',
+    });
+
     const dlqEntries = await repository.getDeadLetterQueue();
     expect(dlqEntries).toHaveLength(1);
     expect(dlqEntries[0].originalNotificationId).toBe(notificationId);
     expect(dlqEntries[0].failureReason).toBe('permanent failure');
+    expect(dlqEntries[0].retryHistory).toEqual([
+      expect.objectContaining({
+        executionAttempt: 1,
+        status: 'FAILED',
+        errorMessage: 'temporary failure',
+      }),
+      expect.objectContaining({
+        executionAttempt: 2,
+        status: 'DEAD_LETTERED',
+        errorMessage: 'permanent failure',
+      }),
+    ]);
 
     const row = await repository.getById(notificationId);
     expect(row?.status).toBe(NotificationStatus.DEAD_LETTERED);
