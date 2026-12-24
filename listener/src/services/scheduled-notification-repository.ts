@@ -1,4 +1,4 @@
-import { Database } from '../database/database';
+﻿import { Database } from '../database/database';
 import logger from '../utils/logger';
 import { compressPayload, decompressPayload } from '../utils/payload-compression';
 import {
@@ -125,7 +125,7 @@ export class ScheduledNotificationRepository {
         );
 
         if (existing) {
-          logger.info('Duplicate notification skipped — deduplication key already exists', {
+          logger.info('Duplicate notification skipped â€” deduplication key already exists', {
             requestId,
             deduplicationKey: input.deduplicationKey,
             existingId: existing.id,
@@ -169,7 +169,7 @@ export class ScheduledNotificationRepository {
    * Due jobs are grouped by `COALESCE(contract_address, event_id, notification_type, 'default')`.
    * Within each group, jobs are ordered by priority ASC, execute_at ASC, id ASC.
    * The batch is filled **round-robin across groups** (rank 1 from every group,
-   * then rank 2, …) so one large due group cannot indefinitely delay other
+   * then rank 2, â€¦) so one large due group cannot indefinitely delay other
    * eligible schedule groups. Batch size is capped at MAX_SCHEDULER_BATCH_SIZE.
    *
    * A job whose `next_retry_at` is still in the future is deliberately skipped:
@@ -276,7 +276,7 @@ export class ScheduledNotificationRepository {
    *
    * Extends `lock_expires_at` only while this processor still owns the row, so a
    * worker that lost its claim can never take it back. Returns false when the
-   * lease is no longer held — the job has already reached a terminal state, was
+   * lease is no longer held â€” the job has already reached a terminal state, was
    * recovered by `recoverStaleLocks`, or was claimed by another worker.
    *
    * Without this heartbeat a delivery that outlives `lockTimeoutMs` is reset to
@@ -1654,3 +1654,4 @@ export class ScheduledNotificationRepository {
     };
   }
 }
+

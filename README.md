@@ -30,6 +30,11 @@ CI quality checks: [dashboard accessibility](docs/accessibility-automation.md),
 13. [License](#license)
 
 > **Listener service docs**:
+> **Operator guides**:
+> - [Dashboard User Handbook](docs/DASHBOARD_USER_HANDBOOK.md) �?" dashboard navigation, workflows, and troubleshooting.
+> - [Stellar RPC Integration and Provider Configuration Guide](docs/STELLAR_RPC_INTEGRATION.md) �?" RPC setup, env vars, rate limits, and connectivity troubleshooting.
+> - [Contract Extension Development Guide](docs/CONTRACT_EXTENSION_GUIDE.md) �?" how to add new contracts and integrate events.
+
 > - [API Contract and Event Reference](listener/API_CONTRACT_EVENT_REFERENCE.md)
 > - [API Usage Cookbook](listener/API_USAGE_COOKBOOK.md)
 > - [Listener Configuration](docs/LISTENER-CONFIGURATION.md) — env options, defaults, examples, and recommended values.
