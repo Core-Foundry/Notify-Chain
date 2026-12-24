@@ -313,6 +313,48 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
 
+  /api/events/records/{eventId}:
+    parameters:
+      - name: eventId
+        in: path
+        required: true
+        schema: { type: string }
+        description: Soroban event identifier.
+      - name: contractAddress
+        in: query
+        required: true
+        schema: { type: string }
+        description: Stellar contract address (56 characters starting with `C`).
+    get:
+      tags: [Events]
+      summary: Retrieve a single event record (active or archived)
+      description: |
+        Returns the event record from active storage (`processed_events`) if
+        present, otherwise falls back to archival storage
+        (`notification_archive`). Every response carries `origin` and `archived`
+        to identify the storage tier; archived responses additionally carry
+        `archivedAt` and the archived record shape so they remain
+        distinguishable from active records.
+      operationId: getEventRecord
+      responses:
+        '200':
+          description: Event record found; `origin` identifies the storage tier.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/EventRecordResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/events/stream:
     get:
       tags: [Events]
@@ -2359,6 +2401,27 @@ components:
         errorBreakdown:
           type: object
           additionalProperties: true
+
+    EventRecordResult:
+      type: object
+      required: [origin, archived, record]
+      description: >
+        Discriminated union: `origin` and `archived` identify the storage tier;
+        archived records additionally carry `archivedAt`.
+      properties:
+        origin:
+          type: string
+          enum: [active, archived]
+        archived:
+          type: boolean
+        archivedAt:
+          type: string
+          description: ISO timestamp of archival; present only when origin is `archived`.
+        record:
+          type: object
+          description: >
+            Active records match ProcessedEventRecord; archived records match
+            ArchivedNotification. The `origin` field distinguishes the shape.
 
     RateLimitMetrics:
       type: object
