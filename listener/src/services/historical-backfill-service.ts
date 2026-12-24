@@ -42,6 +42,8 @@ export interface BackfillResult {
  * Options for dependency injection (primarily used in tests).
  */
 export interface HistoricalBackfillServiceOptions {
+  /** Network identifier attached to recovered events. */
+  network?: string;
   /** Override the default Stellar RPC getEvents call. */
   fetchPage?: (
     server: StellarSDK.rpc.Server,
@@ -80,6 +82,7 @@ export class HistoricalBackfillService {
   private readonly backfillConfig: BackfillConfig;
   private readonly deduplicationService: EventDeduplicationService;
   private readonly discordService: DiscordNotificationService | null;
+  private readonly network: string | undefined;
   private readonly server: StellarSDK.rpc.Server;
   private readonly network: string;
 
@@ -109,6 +112,7 @@ export class HistoricalBackfillService {
     this.backfillConfig = backfillConfig;
     this.deduplicationService = deduplicationService;
     this.discordService = discordService;
+    this.network = options.network;
     this.server = new StellarSDK.rpc.Server(rpcUrl);
     this.network = options.network ?? 'unknown';
 
@@ -415,6 +419,7 @@ export class HistoricalBackfillService {
       eventId: event.id,
       contractAddress,
       eventName,
+      network: this.network,
       ledger: event.ledger,
       type: event.type,
       topic: event.topic,

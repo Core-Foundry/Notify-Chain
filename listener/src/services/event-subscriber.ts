@@ -813,6 +813,7 @@ export class EventSubscriber {
       eventId: event.id,
       contractAddress: contractConfig.address,
       eventName,
+      network: this.config.stellarNetwork,
       ledger: event.ledger,
       type: event.type,
       topic: event.topic,

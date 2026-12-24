@@ -2,11 +2,13 @@ import { DisplayEvent } from '../types/display-event';
 import { RegistryEventInput } from '../types/registry-event-input';
 import { formatScValArray, formatScValValue } from '../utils/scval-format';
 import logger from '../utils/logger';
+import { CURRENT_EVENT_METADATA_VERSION } from '../utils/event-metadata-mapping';
 import { DEFAULT_EVENT_SORT, sortEventRecords, type EventSortOptions } from '../utils/event-query-sort';
 import { buildEventSourceMetadata, type EventSourceMetadata } from '../services/event-source-metadata';
 
 const DEFAULT_MAX_EVENTS = 10000;
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const UNKNOWN_NETWORK = 'unknown';
 
 export type RegistryListener = (event: DisplayEvent) => void;
 
@@ -83,7 +85,8 @@ export class EventRegistry {
   }
 
   addFromInput(input: RegistryEventInput): DisplayEvent {
-    const eventKey = this.getEventKey(input.eventId, input.contractAddress);
+    const network = input.network?.trim().toLowerCase() || UNKNOWN_NETWORK;
+    const eventKey = this.getEventKey(input.eventId, input.contractAddress, network);
     const existing = this.events.get(eventKey);
     if (existing) {
       return existing;
@@ -103,6 +106,7 @@ export class EventRegistry {
       eventId: input.eventId,
       contractAddress: input.contractAddress,
       eventName,
+      network,
       ledger: input.ledger,
       type: input.type,
       topic,
@@ -122,6 +126,11 @@ export class EventRegistry {
         txHash: input.txHash,
       },
       txMetadata: input.txMetadata,
+      metadataVersion:
+        input.metadataVersion ??
+        (input.txMetadata === undefined ? undefined : CURRENT_EVENT_METADATA_VERSION),
+      rawTxMetadata:
+        input.rawTxMetadata !== undefined ? input.rawTxMetadata : input.txMetadata,
       provenance: input.provenance,
       sourceMetadata,
       ...(input.transformedPayload !== undefined
@@ -152,6 +161,10 @@ export class EventRegistry {
     return displayEvent;
   }
 
+  getEvents(limit?: number, network?: string): DisplayEvent[] {
+    const events = Array.from(this.events.values()).filter(
+      (event) => network === undefined || event.network === network.trim().toLowerCase(),
+    );
   getEvents(limit?: number, offset: number = 0): DisplayEvent[] {
     const events = Array.from(this.events.values());
     const endIndex = Math.max(0, events.length - Math.max(0, offset));
@@ -178,6 +191,12 @@ export class EventRegistry {
    * Returns all events whose ledger number falls within [startLedger, endLedger] (inclusive).
    * The caller is responsible for validating the range before calling this method.
    */
+  getEventsByLedgerRange(startLedger: number, endLedger: number, network?: string): DisplayEvent[] {
+    return Array.from(this.events.values()).filter(
+      (event) =>
+        event.ledger >= startLedger &&
+        event.ledger <= endLedger &&
+        (network === undefined || event.network === network.trim().toLowerCase()),
   getEventsByLedgerRange(
     startLedger: number,
     endLedger: number,
@@ -192,6 +211,29 @@ export class EventRegistry {
   }
 
   /**
+   * Returns records for unique event identifiers in request order. When an
+   * identifier matches multiple contracts, every matching event is returned.
+   */
+  getEventsByIds(eventIds: string[], network?: string): DisplayEvent[] {
+    const uniqueIds = [...new Set(eventIds)];
+    const requestedIds = new Set(uniqueIds);
+    const matched = new Map<string, DisplayEvent[]>();
+
+    for (const event of this.events.values()) {
+      if (
+        requestedIds.has(event.eventId) &&
+        (network === undefined || event.network === network.trim().toLowerCase())
+      ) {
+        const events = matched.get(event.eventId) ?? [];
+        events.push(event);
+        matched.set(event.eventId, events);
+      }
+    }
+
+    return uniqueIds.flatMap((eventId) => matched.get(eventId) ?? []);
+  }
+
+  /**
    * Subscribe to events stored after this call. Duplicate inputs that return
    * the existing record do not notify listeners. Returns an unsubscribe function.
    */
@@ -202,12 +244,22 @@ export class EventRegistry {
     };
   }
 
-  count(): number {
-    return this.events.size;
+  count(network?: string): number {
+    if (network === undefined) return this.events.size;
+    const normalizedNetwork = network.trim().toLowerCase();
+    return Array.from(this.events.values()).filter((event) => event.network === normalizedNetwork)
+      .length;
   }
 
-  has(eventId: string, contractAddress: string): boolean {
-    return this.events.has(this.getEventKey(eventId, contractAddress));
+  has(eventId: string, contractAddress: string, network?: string): boolean {
+    if (network !== undefined) {
+      return this.events.has(
+        this.getEventKey(eventId, contractAddress, network.trim().toLowerCase()),
+      );
+    }
+    return Array.from(this.events.values()).some(
+      (event) => event.eventId === eventId && event.contractAddress === contractAddress,
+    );
   }
 
   /**
@@ -246,8 +298,8 @@ export class EventRegistry {
     this.maxLedgerSeen = null;
   }
 
-  private getEventKey(eventId: string, contractAddress: string): string {
-    return `${contractAddress}:${eventId}`;
+  private getEventKey(eventId: string, contractAddress: string, network: string): string {
+    return `${network}:${contractAddress}:${eventId}`;
   }
 
   private notify(event: DisplayEvent): void {

@@ -94,12 +94,15 @@ async function main() {
     logger.info('Initializing database');
     const db = await initializeDatabase(config.databasePath);
 
-    deduplicationService = new EventDeduplicationService(db);
+    deduplicationService = new EventDeduplicationService(db, {
+      network: config.stellarNetwork,
+    });
     ledgerRangeBackfill = new LedgerRangeBackfillController({
       rpcUrl: config.stellarRpcUrl,
       contractConfigs: config.contractAddresses,
       backfillConfig: config.backfill ?? {},
       deduplicationService,
+      network: config.stellarNetwork,
       discordService: config.discord
         ? new DiscordNotificationService(config.discord)
         : null,
@@ -268,6 +271,11 @@ async function main() {
     corsOrigin: config.eventsApiCorsOrigin,
     stellarRpcUrl: config.stellarRpcUrl,
     stellarNetwork: config.stellarNetwork,
+    networkIdentifiers: process.env.STELLAR_NETWORK_IDENTIFIERS?.split(','),
+    maxEventBatchSize:
+      process.env.EVENTS_API_MAX_EVENT_BATCH_SIZE === undefined
+        ? undefined
+        : Number(process.env.EVENTS_API_MAX_EVENT_BATCH_SIZE),
     stellarNetworkPassphrase: config.stellarNetworkPassphrase,
     contractAddresses: config.contractAddresses,
     discordWebhookUrl: config.discord?.webhookUrl,

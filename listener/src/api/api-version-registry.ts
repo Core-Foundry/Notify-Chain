@@ -78,6 +78,7 @@ export interface VersionedRoute {
 export const ROUTE_CATALOG: ReadonlyArray<VersionedRoute> = [
   // ── v1 active routes ──────────────────────────────────────────────────────
   { method: 'GET', path: '/api/events', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/events/batch', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/events/aggregations', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/events/records/:eventId', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/status', version: 'v1', status: 'active' },

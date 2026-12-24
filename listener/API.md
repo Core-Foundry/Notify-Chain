@@ -183,13 +183,16 @@ Returns the last report produced by the notification health monitor.
 
 ### GET /api/events
 
-Returns all stored contract events, newest first.
+Returns stored contract events, newest first. Each event includes its `network`
+identifier. When omitted, the `network` query parameter does not filter results,
+preserving the existing all-events behavior.
 
 **Query Parameters**
 
 | Name  | Type   | Required | Description                                                |
 | ----- | ------ | -------- | ---------------------------------------------------------- |
 | limit | number | No       | Maximum number of events to return (default: 20, max: 100) |
+| network | string | No | Configured Stellar network identifier to filter by |
 
 **Response `200`**
 
@@ -201,6 +204,7 @@ Returns all stored contract events, newest first.
       "eventId": "0000000000000000-1",
       "contractAddress": "CCEMX6JKPEUGYAOU4YZP3WBXGPWK7AEFDEDLRXFIDIJPQFMRXTHUVIO",
       "eventName": "autoshare_created",
+      "network": "testnet",
       "ledger": 12345,
       "type": "contract",
       "topic": ["autoshare_created", "GABC..."],
@@ -217,6 +221,7 @@ Returns all stored contract events, newest first.
 | eventId         | string       | Soroban event ID (`ledger-index` format)                 |
 | contractAddress | string       | Contract that emitted the event                          |
 | eventName       | string\|null | Decoded event name (first topic symbol), if decodeable   |
+| network         | string       | Network identifier used to retrieve the event            |
 | ledger          | number       | Ledger sequence containing the event                     |
 | type            | string       | Always `"contract"` for Soroban events                   |
 | topic           | string[]     | Decoded event topics                                     |
@@ -224,122 +229,48 @@ Returns all stored contract events, newest first.
 | txHash          | string       | Transaction hash                                         |
 | receivedAt      | number       | Unix timestamp (ms) when the listener received the event |
 
-### GET /api/events/aggregations
+An unknown `network` identifier returns `400` with the configured network
+identifiers in the error details. Configure accepted query identifiers with
+`STELLAR_NETWORK_IDENTIFIERS`; the active `STELLAR_NETWORK` is always accepted.
+When transaction metadata is present, responses include `metadataVersion: 2`,
+the normalized `txMetadata`, and `rawTxMetadata` so the stored representation
+remains recoverable. Version 1 metadata (the legacy transaction fields,
+without required `metadataStatus` and `missingFields`) is mapped to version 2;
+omitted nullable values are normalized to `null` and status is inferred.
+Version 2 is the current complete shape. Unsupported versions return `422`.
 
-Groups the events currently available to the listener by their associated contract method or notification category, so operators can see which contract methods generate the highest event activity. Supported groups come from the event group catalog: contract trigger methods (e.g. `create`, `pause`, `schedule_notification`) and notification categories (`group`, `admin`, `financial`, `notification`, `system`).
+### GET /api/events/batch
+
+Retrieves events by one or more event IDs in a single request.
 
 **Query Parameters**
 
-| Name     | Type   | Required | Description                                                                  |
-| -------- | ------ | -------- | ---------------------------------------------------------------------------- |
-| groupBy  | string | No       | `method` (default) or `category` — the aggregation dimension                  |
-| windowMs | number | No       | Aggregation window override in ms (1000–2592000000); defaults to `EVENT_AGGREGATION_WINDOW_MS` (1 hour) |
+| Name | Type | Required | Description |
+| ---- | ---- | -------- | ----------- |
+| ids | string | Yes | Comma-separated event IDs; repeated `ids` parameters are also accepted |
+| network | string | No | Configured network identifier used to scope the lookup |
+
+The batch size defaults to 100 requested IDs and is configurable using
+`EVENTS_API_MAX_EVENT_BATCH_SIZE` from 1 to 1000. Duplicate IDs are processed
+once, in their first-requested order. If an ID matches events from multiple
+contracts, all matching events are returned. The response includes
+`requestedCount`, `missingIds`, and `network`; omitted network context means
+the lookup was not network-filtered.
 
 **Response `200`**
 
 ```json
 {
-  "dimension": "method",
-  "windowMs": 3600000,
-  "windowStart": 1718640000000,
-  "windowEnd": 1718643600000,
-  "totalEventsConsidered": 42,
-  "eventsOutsideWindow": 7,
-  "groupedEvents": 40,
-  "unmappedEvents": 2,
-  "countsReconciled": true,
-  "groups": [
-    { "key": "schedule_notification", "count": 22, "category": "notification", "contractMethod": "schedule_notification" },
-    { "key": "create", "count": 12, "category": "group", "contractMethod": "create" },
-    { "key": "pause", "count": 6, "category": "admin", "contractMethod": "pause" }
-  ],
-  "unmapped": {
-    "reasons": { "event_not_in_catalog": 2 },
-    "unsupportedEventNames": [{ "name": "mystery_event", "count": 2 }]
-  }
+  "count": 1,
+  "requestedCount": 2,
+  "network": "testnet",
+  "missingIds": ["not-found"],
+  "events": [{ "eventId": "evt-1", "network": "testnet" }]
 }
 ```
 
-Counts reconcile with the underlying event records: every event inside the window is counted exactly once, either in a group (`groupedEvents`) or in the unmapped bucket (`unmappedEvents`), and `countsReconciled` asserts that invariant. Events older than the window are reported via `eventsOutsideWindow` and are not aggregated.
-
-Unsupported metadata is handled explicitly, never dropped silently: events with no decodable event name are counted under `missing_event_name`; events absent from the catalog under `event_not_in_catalog` (their names appear, capped, in `unsupportedEventNames`); and catalog entries without the requested dimension — for example a TaskBounty event aggregated by category — under `method_not_available` or `category_not_available`.
-
-**Response `400`** — `groupBy` is not `method`/`category`, or `windowMs` is not an integer within the allowed bounds.
-
-**Response `405`** — non-GET methods; the `Allow: GET` header is set.
-
-The default aggregation period is configurable via `EVENT_AGGREGATION_WINDOW_MS` (see `ENVIRONMENT_VARIABLES_AND_SECRETS.md`). Event names carrying a `_v<N>` schema-version suffix are aggregated under their base group.
-### GET /api/events/records/:eventId
-
-Retrieves a single event record through the unified active/archived retrieval interface. Returns the record whether it currently lives in active (`processed_events`) or archival (`notification_archive`) storage, with the origin and archival status explicitly present in every response so callers can tell them apart.
-
-**Query Parameters**
-
-| Name            | Type   | Required | Description                                                       |
-| --------------- | ------ | -------- | ----------------------------------------------------------------- |
-| contractAddress | string | **Yes**  | The Stellar contract address (56 characters starting with `C`)    |
-
-**Response `200` — active record**
-
-```json
-{
-  "success": true,
-  "data": {
-    "origin": "active",
-    "archived": false,
-    "record": {
-      "eventId": "0000000000000001-1",
-      "contractAddress": "CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
-      "fingerprint": "testnet:CXXX...:0000000000000001-1",
-      "ledgerNumber": 100,
-      "eventType": "contract",
-      "status": "PROCESSED",
-      "notificationSent": true,
-      "isReorgDuplicate": false,
-      "reorgDetectionCount": 0
-    }
-  }
-}
-```
-
-**Response `200` — archived record**
-
-```json
-{
-  "success": true,
-  "data": {
-    "origin": "archived",
-    "archived": true,
-    "archivedAt": "2026-06-01T00:00:00.000Z",
-    "record": {
-      "id": 42,
-      "originalId": 1001,
-      "eventId": "0000000000000001-1",
-      "contractAddress": "CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
-      "notificationType": "discord",
-      "status": "COMPLETED",
-      "archivedAt": "2026-06-01T00:00:00.000Z"
-    }
-  }
-}
-```
-
-| Field     | Type    | Description                                                                   |
-| --------- | ------- | ----------------------------------------------------------------------------- |
-| origin    | string  | `"active"` — record is in `processed_events`; `"archived"` — in the archive   |
-| archived  | boolean | `false` for active records, `true` for archived                                |
-| archivedAt | string | ISO timestamp of archival (present only when `origin === "archived"`)          |
-| record    | object  | Active record shape (`ProcessedEventRecord`) or archived shape (`ArchivedNotification`) |
-
-Active storage is queried first; the archive is consulted only if the event is absent from active records. This preserves correct ordering when an event exists in both (e.g. during a retention race).
-
-**Response `400`** — `contractAddress` is missing or not a valid Stellar address.
-
-**Response `404`** — the event identity is not found in either active or archival storage.
-
-**Response `405`** — non-GET methods; the `Allow: GET` header is set.
-
-**Response `503`** — the retrieval service is not configured.
+Invalid/empty IDs, unknown networks, or a request above the configured limit
+return `400`.
 
 ---
 
