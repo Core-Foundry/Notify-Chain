@@ -279,6 +279,18 @@ Any other value returns `400` with `"Unsupported format \"<value>\""` and `detai
 | txHash          | string       | Transaction hash                                         |
 | receivedAt      | number       | Unix timestamp (ms) when the listener received the event |
 
+### GET /api/events/history
+
+Returns stored events whose ledger sequence falls within an inclusive range, in **ascending ledger order**. Events in the same ledger keep their ingestion order. Use this instead of timestamps when you need an exact ledger interval.
+
+**Query Parameters**
+
+| Name       | Type   | Required | Description                         |
+| ---------- | ------ | -------- | ----------------------------------- |
+| fromLedger | number | Yes      | First ledger sequence (inclusive)   |
+| toLedger   | number | Yes      | Last ledger sequence (inclusive)    |
+
+Both values must be integers from `1` to `4294967295`, `fromLedger` must be `<= toLedger`, and the range may span at most `10000` ledgers (`MAX_LEDGER_RANGE`). Anything else returns `400` with `"Invalid ledger range"` and per-field details. `fromLedger === toLedger` returns a single ledger.
 An unknown `network` identifier returns `400` with the configured network
 identifiers in the error details. Configure accepted query identifiers with
 `STELLAR_NETWORK_IDENTIFIERS`; the active `STELLAR_NETWORK` is always accepted.
@@ -311,6 +323,17 @@ the lookup was not network-filtered.
 
 ```json
 {
+  "count": 2,
+  "startLedger": 12340,
+  "endLedger": 12350,
+  "events": [
+    { "eventId": "0000000000000000-1", "ledger": 12340, "eventName": "autoshare_created", "...": "..." },
+    { "eventId": "0000000000000000-2", "ledger": 12350, "eventName": "autoshare_updated", "...": "..." }
+  ]
+}
+```
+
+Events have the same fields as `GET /api/events`. Only events still held by the listener's in-memory registry are returned (see the registry's TTL and capacity limits); use the backfill tooling for older ledgers.
   "count": 1,
   "requestedCount": 2,
   "network": "testnet",

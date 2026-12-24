@@ -188,7 +188,10 @@ export class EventRegistry {
   }
 
   /**
-   * Returns all events whose ledger number falls within [startLedger, endLedger] (inclusive).
+   * Returns all events whose ledger number falls within [startLedger, endLedger] (inclusive),
+   * in ascending ledger order. Events in the same ledger keep their ingestion order.
+   * Insertion order alone is not enough: backfills and reorg replays can store an
+   * older ledger after a newer one.
    * The caller is responsible for validating the range before calling this method.
    */
   getEventsByLedgerRange(startLedger: number, endLedger: number, network?: string): DisplayEvent[] {

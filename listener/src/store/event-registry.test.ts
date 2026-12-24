@@ -199,6 +199,58 @@ describe('EventRegistry', () => {
     expect(registry.getEventsByLedgerRange(20, 30).map((event) => event.ledger)).toEqual([20, 30]);
   });
 
+  describe('getEventsByLedgerRange boundaries and ordering (#1306)', () => {
+    function registryWith(ledgers: number[]): EventRegistry {
+      const registry = new EventRegistry(100);
+      ledgers.forEach((ledger, i) => {
+        registry.addFromInput({
+          eventId: `evt-${i}`,
+          contractAddress: 'CABC',
+          eventName: 'TaskCreated',
+          ledger,
+          type: 'contract',
+          topic: [xdr.ScVal.scvSymbol('TaskCreated')],
+          value: xdr.ScVal.scvU32(ledger),
+        });
+      });
+      return registry;
+    }
+
+    const ledgersOf = (registry: EventRegistry, from: number, to: number) =>
+      registry.getEventsByLedgerRange(from, to).map((event) => event.ledger);
+
+    it('includes events exactly on the start and end ledgers', () => {
+      const registry = registryWith([9, 10, 15, 20, 21]);
+      expect(ledgersOf(registry, 10, 20)).toEqual([10, 15, 20]);
+    });
+
+    it('excludes events one ledger outside either boundary', () => {
+      const registry = registryWith([9, 21]);
+      expect(ledgersOf(registry, 10, 20)).toEqual([]);
+    });
+
+    it('returns only that ledger for a single-ledger range', () => {
+      const registry = registryWith([99, 100, 100, 101]);
+      expect(ledgersOf(registry, 100, 100)).toEqual([100, 100]);
+    });
+
+    it('returns ascending ledger order when events were stored out of order', () => {
+      // e.g. a backfill or reorg replay storing older ledgers after newer ones
+      const registry = registryWith([30, 10, 25, 20, 15]);
+      expect(ledgersOf(registry, 10, 30)).toEqual([10, 15, 20, 25, 30]);
+    });
+
+    it('keeps ingestion order for events in the same ledger', () => {
+      const registry = registryWith([12, 11, 12, 11]);
+      expect(
+        registry.getEventsByLedgerRange(11, 12).map((event) => [event.ledger, event.eventId]),
+      ).toEqual([
+        [11, 'evt-1'],
+        [11, 'evt-3'],
+        [12, 'evt-0'],
+        [12, 'evt-2'],
+      ]);
+    });
   it('sorts event lists by ledger in ascending and descending order', () => {
     const registry = new EventRegistry(10);
     registry.addFromInput({
