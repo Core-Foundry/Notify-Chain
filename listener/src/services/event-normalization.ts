@@ -22,6 +22,12 @@ import type {
   NormalizationRuleMetadata,
   NormalizationRuleRegistry,
 } from './event-normalization-rules';
+import {
+  createEventProcessingProvenance,
+  type EventProcessingProvenance,
+  type IngestionPath,
+  type ProcessingStage,
+} from './event-provenance';
 
 /** RPC event types this listener already accepts and passes through unchanged. */
 export const SUPPORTED_RPC_EVENT_TYPES = ['contract', 'system', 'diagnostic'] as const;
@@ -32,6 +38,10 @@ export interface NormalizationContext {
   contractAddress: string;
   /** Optional rules that remap decoded fields (issue #1310). */
   rules?: NormalizationRuleRegistry;
+  /** Optional provenance origin supplied by the ingestion pipeline. */
+  network?: string;
+  ingestionPath?: IngestionPath;
+  processingStages?: ProcessingStage[];
 }
 
 export interface NormalizedEvent {
@@ -53,6 +63,8 @@ export interface NormalizedEvent {
    * unrecognized fields they returned, and the decoded values before mapping.
    */
   normalization?: NormalizationRuleMetadata;
+  /** Processing origin and stages, when the ingestion context provides it. */
+  provenance?: EventProcessingProvenance;
 }
 
 export type NormalizationResult =
@@ -146,6 +158,18 @@ export function normalizeSorobanEvent(
   }
 
   const schema = parseEventSchemaVersion(eventName);
+  const provenance =
+    context.network && context.ingestionPath
+      ? createEventProcessingProvenance(
+          {
+            network: context.network,
+            contract: context.contractAddress.trim(),
+            ledger: raw.ledger,
+            ingestionPath: context.ingestionPath,
+          },
+          context.processingStages ?? ['payload-validation', 'event-normalization'],
+        )
+      : null;
 
   return {
     ok: true,
@@ -162,6 +186,7 @@ export function normalizeSorobanEvent(
       baseEventName: schema.baseEventName,
       eventSchemaVersion: schema.schemaVersion,
       ...(normalization ? { normalization } : {}),
+      provenance: provenance ?? undefined,
     },
   };
 }

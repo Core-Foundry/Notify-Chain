@@ -20,6 +20,9 @@ const SHORTCUTS = [
   { key: 'Ctrl/⌘ K', label: 'Open command palette' },
   { key: 'T', label: 'Toggle theme (dark/light)' },
   { key: 'R', label: 'Refresh events' },
+  { key: 'J / ↓', label: 'Next event (Event Explorer)' },
+  { key: 'K / ↑', label: 'Previous event (Event Explorer)' },
+  { key: 'Enter', label: 'Open selected event details' },
   { key: '?', label: 'Show/hide this help' },
   { key: 'Esc', label: 'Close dialogs and overlays' },
 ];

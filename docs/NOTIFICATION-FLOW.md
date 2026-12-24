@@ -261,6 +261,20 @@ Restarting the listener drops transient queues and the in-memory registry; durab
 
 ---
 
+## Destination throughput limits
+
+Destinations can configure outbound delivery throughput with two settings:
+
+- `deliveryLimit`: positive maximum number of deliveries in each interval.
+- `deliveryIntervalMs`: positive interval length in milliseconds.
+
+Both settings must be supplied together. The scheduler keeps a per-destination
+delivery window in memory and, when the limit is reached, parks the notification
+as `PENDING` with a future `next_retry_at`. The notification's retry count is not
+consumed, and the payload remains persisted for the next scheduler poll.
+
+---
+
 ## Idempotency and duplicates
 
 | Layer | Mechanism | Location |

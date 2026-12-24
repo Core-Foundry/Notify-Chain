@@ -63,6 +63,7 @@ record shape stays stable for aggregator indexing.
 | Variable                     | Default                                   | Required | Description                                                                                                                                                    |
 | ---------------------------- | ----------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `STELLAR_NETWORK`            | `testnet`                                 | No       | Stellar network label. Common values: `testnet`, `public`.                                                                                                     |
+| `STELLAR_NETWORK_IDENTIFIERS` | _(unset)_                               | No       | Comma-separated network identifiers accepted by event query routes; `STELLAR_NETWORK` is always accepted.                                                     |
 | `STELLAR_RPC_URL`            | `https://soroban-testnet.stellar.org:443` | No       | Soroban RPC endpoint. Override in production to a dedicated node.                                                                                              |
 | `STELLAR_NETWORK_PASSPHRASE` | `Test SDF Network ; September 2015`       | No       | Network passphrase used for Stellar SDK and signature context. Must match the target network. Mainnet value: `Public Global Stellar Network ; September 2015`. |
 
@@ -90,6 +91,7 @@ Use `"*"` as the sole event entry to subscribe to all events from a contract.
 | Variable                 | Default                 | Required | Description                                                                                                                                                                                        |
 | ------------------------ | ----------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `EVENTS_API_PORT`        | `8787`                  | No       | Port the listener HTTP server binds to (1–65535).                                                                                                                                                  |
+| `EVENTS_API_MAX_EVENT_BATCH_SIZE` | `100`          | No       | Maximum IDs accepted by `GET /api/events/batch` (1–1000).                                                                                                                                          |
 | `EVENTS_API_CORS_ORIGIN` | `http://localhost:5173` | No       | Allowed CORS origin(s). Explicit URI or comma-separated list in Production/Staging (e.g. `https://dashboard.notifychain.io`). Wildcard `*` is only allowed in local Development/Test environments. |
 
 For a complete reference table across all environments, see [docs/ENVIRONMENT_MATRIX.md](docs/ENVIRONMENT_MATRIX.md).
@@ -275,6 +277,7 @@ The archiver moves old completed/failed/cancelled notifications to a separate ar
 | `ANALYTICS_BUCKET_SIZE_MS`          | `3600000` | No       | Size of each analytics time bucket (ms). Default: 1 hour.                       |
 | `ANALYTICS_PERSIST_INTERVAL_MS`     | `300000`  | No       | How often analytics data is flushed to the database (ms). Default: 5 minutes.   |
 | `ANALYTICS_SNAPSHOT_RETENTION_DAYS` | `30`      | No       | Days to retain analytics snapshots in the database.                             |
+| `EVENT_AGGREGATION_WINDOW_MS`       | `3600000` | No       | Aggregation window (ms) for `GET /api/events/aggregations`, which groups available events by contract method or category. Per-request `windowMs` overrides are validated against 1 s–30 d. |
 
 ---
 

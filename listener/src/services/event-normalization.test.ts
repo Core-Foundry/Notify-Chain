@@ -95,6 +95,30 @@ describe('normalizeSorobanEvent', () => {
     expect(result.event.contractAddress).toBe(CONTRACT);
   });
 
+  it('attaches processing provenance without rewriting the source payload', () => {
+    const raw = rawEvent();
+    const before = JSON.stringify(raw);
+    const result = normalizeSorobanEvent(raw, {
+      contractAddress: CONTRACT,
+      network: 'testnet',
+      ingestionPath: 'rpc-poll',
+      processingStages: ['rpc-retrieval', 'payload-validation', 'event-normalization'],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.event.provenance).toEqual({
+      origin: {
+        network: 'testnet',
+        contract: CONTRACT,
+        ledger: 100,
+        ingestionPath: 'rpc-poll',
+      },
+      stages: ['rpc-retrieval', 'payload-validation', 'event-normalization'],
+    });
+    expect(JSON.stringify(raw)).toBe(before);
+  });
+
   it('records payload_version when the value is a map', () => {
     const result = normalizeSorobanEvent(
       rawEvent({

@@ -86,6 +86,26 @@ describe('EventProvenanceStore', () => {
     expect(JSON.stringify(row)).not.toMatch(/token|secret|password|https?:/i);
   });
 
+  it('persists transformation stages separately from the origin', async () => {
+    const store = new EventProvenanceStore(db);
+    await store.record('event-stages', VALID, [
+      'rpc-retrieval',
+      'payload-validation',
+      'event-normalization',
+      'registry-storage',
+    ]);
+
+    await expect(store.findProcessing('event-stages', 'CCONTRACT')).resolves.toEqual({
+      origin: VALID,
+      stages: [
+        'rpc-retrieval',
+        'payload-validation',
+        'event-normalization',
+        'registry-storage',
+      ],
+    });
+  });
+
   it('refuses to store a credential-bearing network', async () => {
     const store = new EventProvenanceStore(db);
     await expect(
