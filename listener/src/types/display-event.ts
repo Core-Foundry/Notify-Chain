@@ -1,4 +1,5 @@
 import { RawEventPayload, TransactionMetadata } from './transaction-metadata';
+import type { EventProcessingProvenance } from '../services/event-provenance';
 import type { EventSourceMetadata } from '../services/event-source-metadata';
 import type { EventTransformationResult } from '../services/event-transformation-profiles';
 
@@ -16,6 +17,8 @@ export interface DisplayEvent {
   txMetadata?: TransactionMetadata;
   /** The decoded event payload exactly as ingested, preserved unmodified. */
   rawPayload?: RawEventPayload;
+  /** Processing origin and transformation stages; never mutates rawPayload. */
+  provenance?: EventProcessingProvenance;
   /** Source provenance enriched during ingestion (#1307). */
   sourceMetadata?: EventSourceMetadata;
   /** Output of contract-specific transformation profiles, when configured (#1303/#1304). */

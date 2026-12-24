@@ -22,6 +22,12 @@ import {
   rpcThrottleController,
 } from './rpc-throttle-controller';
 import { normalizeSorobanEvent } from './event-normalization';
+import {
+  createEventProcessingProvenance,
+  provenanceDiagnostic,
+  validateEventProvenance,
+  type ProcessingStage,
+} from './event-provenance';
 import { provenanceDiagnostic, validateEventProvenance } from './event-provenance';
 import { eventSourceMetadataFromProvenance } from './event-source-metadata';
 import { eventTransformationProfiles } from './event-transformation-profiles';
@@ -657,6 +663,9 @@ export class EventSubscriber {
     timer.start('decodeValidation');
     const normalized = normalizeSorobanEvent(event, {
       contractAddress: contractConfig.address,
+      network: this.config.stellarNetwork,
+      ingestionPath: this.lastCursors.has(contractConfig.address) ? 'rpc-poll' : 'backfill',
+      processingStages: ['payload-validation', 'event-normalization'],
     });
     if (!normalized.ok) {
       timer.end('decodeValidation');
@@ -697,6 +706,26 @@ export class EventSubscriber {
       ledger: normalized.event.ledger,
       ingestionPath: this.lastCursors.has(contractConfig.address) ? 'rpc-poll' : 'backfill',
     });
+    const processingStages: ProcessingStage[] =
+      provenance.ok && provenance.provenance.ingestionPath === 'backfill'
+        ? [
+            'backfill-retrieval',
+            'payload-validation',
+            'event-normalization',
+            'transaction-enrichment',
+            'registry-storage',
+          ]
+        : [
+            'rpc-retrieval',
+            'payload-validation',
+            'event-normalization',
+            'transaction-enrichment',
+            'registry-storage',
+          ];
+    const processingProvenance =
+      provenance.ok
+        ? createEventProcessingProvenance(provenance.provenance, processingStages)
+        : null;
     if (provenance.ok) {
       logger.info('Event provenance', {
         requestId: correlationId,
@@ -781,6 +810,7 @@ export class EventSubscriber {
       value: event.value,
       txHash: event.txHash,
       txMetadata,
+      provenance: processingProvenance ?? undefined,
       sourceMetadata: sourceMetadata ?? undefined,
       ...(transformation.transformedPayload !== null
         ? { transformedPayload: transformation.transformedPayload }

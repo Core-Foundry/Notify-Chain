@@ -109,6 +109,7 @@ import { SecurityAuditService } from '../services/security-audit';
 import { validatePayload, Schemas } from '../middleware/request-validator';
 import { parseLedgerRangeParams } from '../utils/ledger-range-validator';
 import { ValidationError, validationErrorBody, isValidStellarContractId } from '../utils/validation';
+import { parseEventSortParams } from '../utils/event-query-sort';
 import { ResponseTimeMiddleware } from '../middleware/response-time';
 import { addSecurityHeaders } from '../middleware/security-headers';
 import { DEFAULT_MAX_BODY_BYTES, enforceBodyLimit } from '../middleware/body-limit';
@@ -121,11 +122,16 @@ import { WebhookNotificationProvider } from '../services/providers/webhook-provi
 import { ProviderHealthResult } from '../types/provider-capabilities';
 import { EVENT_STREAM_PATH, handleEventStream } from './event-stream';
 import { resolveLocalDateTime } from '../services/local-schedule';
-import { redactValue } from '../utils/redact';
-import { validateCsrfSecret, handleCsrfProtection } from './csrf-protection';
+import { redactSensitiveFields } from '../utils/redact';
+import { applyResponseCompression } from '../middleware/response-compression';
 
 export interface EventsServerOptions {
   port: number;
+  /** HTTP response compression settings. Disabled responses remain available uncompressed. */
+  responseCompression?: {
+    enabled?: boolean;
+    thresholdBytes?: number;
+  };
   corsOrigin?: string;
   isProduction?: boolean;
   stellarRpcUrl: string;
@@ -568,6 +574,17 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
       ? options.responseTimeMiddleware
       : new ResponseTimeMiddleware({ slowRequestThresholdMs: options.slowRequestThresholdMs });
 
+  const server = http.createServer(async (req, res) => {
+    applyResponseCompression(req, res, {
+      enabled:
+        options.responseCompression?.enabled ??
+        process.env.API_RESPONSE_COMPRESSION_ENABLED !== 'false',
+      thresholdBytes:
+        options.responseCompression?.thresholdBytes ??
+        (process.env.API_RESPONSE_COMPRESSION_THRESHOLD_BYTES
+          ? Number(process.env.API_RESPONSE_COMPRESSION_THRESHOLD_BYTES)
+          : undefined),
+    });
   const server = http.createServer((req, res) => {
     // Request-ID + correlation context (#686, #1305). This assigns (or
     // validates+reuses) requestId and correlationId, echoes both response
@@ -834,20 +851,42 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
     if (req.method === 'GET' && url.pathname === '/api/events/history') {
       const fromParam = url.searchParams.get('fromLedger');
       const toParam = url.searchParams.get('toLedger');
+      const sortByParam =
+        url.searchParams.get('sortBy') ??
+        url.searchParams.get('sort') ??
+        url.searchParams.get('sortField');
+      const sortOrderParam =
+        url.searchParams.get('sortOrder') ??
+        url.searchParams.get('order') ??
+        url.searchParams.get('direction');
 
       let range: { startLedger: number; endLedger: number };
+      let sortOptions;
       try {
         range = parseLedgerRangeParams(fromParam, toParam);
+        sortOptions = parseEventSortParams(sortByParam, sortOrderParam);
       } catch (err) {
         if (err instanceof ValidationError) {
-          sendErr(res, 400, 'Invalid ledger range', ErrorCode.BAD_REQUEST, validationErrorBody(err));
+          sendErr(
+            res,
+            400,
+            err.issues.some((issue) => issue.field === 'sortBy' || issue.field === 'sortOrder')
+              ? 'Invalid event sorting'
+              : 'Invalid ledger range',
+            ErrorCode.BAD_REQUEST,
+            validationErrorBody(err),
+          );
         } else {
           sendErr(res, 400, 'Invalid ledger range', ErrorCode.BAD_REQUEST);
         }
         return;
       }
 
-      const events = eventRegistry.getEventsByLedgerRange(range.startLedger, range.endLedger);
+      const events = eventRegistry.getEventsByLedgerRange(
+        range.startLedger,
+        range.endLedger,
+        sortOptions,
+      );
 
       logger.info('Handling GET /api/events/history', {
         requestId,
@@ -862,6 +901,8 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         startLedger: range.startLedger,
         endLedger: range.endLedger,
         events,
+        sortBy: sortOptions.sortBy,
+        sortOrder: sortOptions.sortOrder,
       });
 
       logger.info('GET /api/events/history complete', {
@@ -885,14 +926,50 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
     if (req.method === 'GET' && url.pathname.startsWith('/api/events')) {
       const limitParam = url.searchParams.get('limit');
       const parsedLimit = limitParam ? parseInt(limitParam, 10) : undefined;
+      const sortByParam =
+        url.searchParams.get('sortBy') ??
+        url.searchParams.get('sort') ??
+        url.searchParams.get('sortField');
+      const sortOrderParam =
+        url.searchParams.get('sortOrder') ??
+        url.searchParams.get('order') ??
+        url.searchParams.get('direction');
+      let sortOptions;
+      try {
+        sortOptions = parseEventSortParams(sortByParam, sortOrderParam);
+      } catch (err) {
+        if (err instanceof ValidationError) {
+          sendErr(
+            res,
+            400,
+            'Invalid event sorting',
+            ErrorCode.BAD_REQUEST,
+            validationErrorBody(err),
+          );
+        } else {
+          sendErr(res, 400, 'Invalid event sorting', ErrorCode.BAD_REQUEST);
+        }
+        return;
+      }
       const paginationParams = normalizePaginationParams(
         parsedLimit !== undefined && !Number.isNaN(parsedLimit) ? parsedLimit : undefined
       );
-      const events = eventRegistry.getEvents(paginationParams.limit);
+      const events = eventRegistry.getEvents(paginationParams.limit, sortOptions);
 
-      logger.info('Handling GET /api/events', { requestId, correlationId, limit: paginationParams.limit });
+      logger.info('Handling GET /api/events', {
+        requestId,
+        correlationId,
+        limit: paginationParams.limit,
+        sortBy: sortOptions.sortBy,
+        sortOrder: sortOptions.sortOrder,
+      });
 
-      sendOk(res, 200, { count: eventRegistry.count(), events });
+      sendOk(res, 200, {
+        count: eventRegistry.count(),
+        events,
+        sortBy: sortOptions.sortBy,
+        sortOrder: sortOptions.sortOrder,
+      });
 
       logger.info('GET /api/events complete', {
         requestId,
