@@ -60,6 +60,40 @@ describe('EventRegistry', () => {
     expect(registry.getEvents()[0].eventName).toBe('WorkSubmitted');
   });
 
+  it('associates processing provenance without changing the raw payload', () => {
+    const registry = new EventRegistry(5);
+    registry.addFromInput({
+      eventId: 'evt-provenance',
+      contractAddress: 'CABC',
+      eventName: 'TaskCreated',
+      ledger: 100,
+      type: 'contract',
+      topic: [xdr.ScVal.scvSymbol('TaskCreated')],
+      value: xdr.ScVal.scvU32(42),
+      provenance: {
+        origin: {
+          network: 'testnet',
+          contract: 'CABC',
+          ledger: 100,
+          ingestionPath: 'rpc-poll',
+        },
+        stages: ['rpc-retrieval', 'payload-validation', 'event-normalization', 'registry-storage'],
+      },
+    });
+
+    const event = registry.getEvents()[0];
+    expect(registry.getProvenance('evt-provenance', 'CABC')).toEqual(event.provenance);
+    expect(event.rawPayload).toEqual({
+      eventId: 'evt-provenance',
+      contractAddress: 'CABC',
+      eventName: 'TaskCreated',
+      ledger: 100,
+      type: 'contract',
+      topic: ['TaskCreated'],
+      value: '42',
+    });
+  });
+
   it('caps stored events at maxEvents', () => {
     const registry = new EventRegistry(3);
 
@@ -143,5 +177,38 @@ describe('EventRegistry', () => {
     }
 
     expect(registry.getEventsByLedgerRange(20, 30).map((event) => event.ledger)).toEqual([20, 30]);
+  });
+
+  it('sorts event lists by ledger in ascending and descending order', () => {
+    const registry = new EventRegistry(10);
+    registry.addFromInput({
+      eventId: 'evt-high',
+      contractAddress: 'CABC',
+      eventName: 'TaskCreated',
+      ledger: 30,
+      type: 'contract',
+      topic: [xdr.ScVal.scvSymbol('TaskCreated')],
+      value: xdr.ScVal.scvU32(30),
+    });
+    registry.addFromInput({
+      eventId: 'evt-low',
+      contractAddress: 'CABC',
+      eventName: 'TaskCreated',
+      ledger: 10,
+      type: 'contract',
+      topic: [xdr.ScVal.scvSymbol('TaskCreated')],
+      value: xdr.ScVal.scvU32(10),
+    });
+
+    expect(
+      registry
+        .getEvents(undefined, { sortBy: 'ledger', sortOrder: 'asc' })
+        .map((event) => event.ledger),
+    ).toEqual([10, 30]);
+    expect(
+      registry
+        .getEvents(undefined, { sortBy: 'ledger', sortOrder: 'desc' })
+        .map((event) => event.ledger),
+    ).toEqual([30, 10]);
   });
 });

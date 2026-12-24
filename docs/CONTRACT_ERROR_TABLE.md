@@ -109,6 +109,7 @@ HostError: Error(Contract, #8)
 | `19` | `UnauthorizedApiKeyAction` | The caller isn't allowed to manage this organization's keys. | Sign as the organization. |
 | `21` | `NoPendingTransfer` | `accept_admin_transfer`/`cancel_admin_transfer` with no pending transfer. | Run `propose_admin_transfer` first. |
 | `22` | `TransferAlreadyPending` | Defined but not currently returned (`propose_admin_transfer` replaces any pending proposal). | Reserved; no action needed. |
+| `27` | `InvalidRewardAllocation` | A reward split is empty, contains a zero or over-100% share, doesn't total 10,000 basis points, includes the contract itself, or names a non-contributor. | Provide positive shares totaling 10,000 basis points for contributors who submitted to the task. |
 
 Code `20` is not assigned in TaskBounty.
 

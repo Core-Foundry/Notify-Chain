@@ -32,6 +32,32 @@ pub enum DisputeStatus {
     Escalated, // Resolution deadline passed without resolution
 }
 
+/// Supported classifications for a dispute resolution.
+///
+/// These classifications describe which party the decision favors; they do
+/// not themselves release payment or change submission status.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DisputeOutcome {
+    ContributorPrevails,
+    TaskPosterPrevails,
+    NoChange,
+}
+
+/// Structured reference to evidence associated with a dispute.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputeEvidenceReference {
+    /// Dispute associated with this reference.
+    pub dispute_id: u64,
+    /// Participant who registered the reference.
+    pub submitted_by: Address,
+    /// External URI or content address for the evidence.
+    pub reference: String,
+    /// Ledger timestamp when the reference was registered.
+    pub submitted_at: u64,
+}
+
 /// Task structure
 ///
 /// # Field ordering (storage optimization)
@@ -86,6 +112,24 @@ pub struct Submission {
     pub description: String,
     pub submitted_at: u64,   // Unix timestamp
     pub status: SubmissionStatus,
+}
+
+/// Record confirming that the task poster received a submission for review.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubmissionAcknowledgement {
+    pub task_id: u64,
+    pub submission_id: u64,
+    pub acknowledged_by: Address,
+    pub acknowledged_at: u64,
+/// Reward share for one recipient when approving a submission.
+///
+/// `percentage_bps` uses basis points: 10_000 represents 100%.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RewardAllocation {
+    pub recipient: Address,
+    pub percentage_bps: u32,
 }
 
 /// Dispute structure
@@ -192,5 +236,18 @@ pub enum Error {
     InvalidResolutionPeriod = 24,
     NoPendingTransfer = 25,
     TransferAlreadyPending = 26,
+    SubmissionAlreadyAcknowledged = 27,
+    InvalidDisputeStatus = 28,
+    InvalidEvidenceReference = 29,
+    /// Reviewer list empty, too long or duplicated, or threshold outside 1..=reviewers (#1233).
+    InvalidReviewerConfig = 27,
+    /// Caller is not in the task's reviewer set (#1233).
+    NotReviewer = 28,
+    /// This reviewer already recorded a decision on the submission (#1233).
+    AlreadyReviewed = 29,
+    /// The task requires reviewer approval; the poster cannot approve alone (#1233).
+    ReviewRequired = 30,
+    /// Review period outside [MIN_REVIEW_PERIOD, MAX_REVIEW_PERIOD].
+    InvalidReviewPeriod = 27,
 
 }
