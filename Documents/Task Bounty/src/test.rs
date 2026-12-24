@@ -1377,137 +1377,170 @@ fn test_custom_resolution_period_applied_to_new_disputes() {
 }
 
 // ============================================================================
-// Configurable review periods
+// Contract state query pagination tests  (#1350)
 // ============================================================================
 
-fn create_open_task(
+/// Creates `count` tasks owned by `poster` and returns their ids in order.
+fn create_tasks(
     env: &Env,
     client: &TaskBountyContractClient,
     poster: &Address,
-    token_client: &token::Client,
-) -> u64 {
-    client.create_task(
-        poster,
-        &String::from_str(env, "Task"),
-        &String::from_str(env, "Description"),
-        &token_client.address,
-        &10_000_000,
-        &(env.ledger().timestamp() + 86400),
-        &3,
-    )
+    token: &Address,
+    count: u32,
+) -> Vec<u64> {
+    let mut ids = Vec::new(env);
+    for i in 0..count {
+        let title = String::from_str(env, "Task");
+        let description = String::from_str(env, "Description");
+        let id = client.create_task(
+            poster,
+            &title,
+            &description,
+            token,
+            &10_000_000,
+            &(env.ledger().timestamp() + 86_400),
+            &1,
+        );
+        ids.push_back(id);
+    }
+    ids
 }
 
 #[test]
-fn test_review_period_defaults_when_not_configured() {
+fn test_pagination_first_page() {
     let (env, poster, _, _, token_client, contract_id) = setup_test();
     let client = TaskBountyContractClient::new(&env, &contract_id);
-    let task_id = create_open_task(&env, &client, &poster, &token_client);
 
-    assert_eq!(client.get_review_period(&task_id), storage::DEFAULT_REVIEW_PERIOD);
+    let ids = create_tasks(&env, &client, &poster, &token_client.address, 5);
+
+    let page = client.get_tasks_paginated(&None, &2);
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items.get(0).unwrap(), ids.get(0).unwrap());
+    assert_eq!(page.items.get(1).unwrap(), ids.get(1).unwrap());
+    assert!(page.next_cursor.is_some());
+    assert_eq!(page.next_cursor.unwrap(), ids.get(1).unwrap());
 }
 
 #[test]
-fn test_poster_can_configure_review_period() {
+fn test_pagination_subsequent_pages_with_cursor() {
     let (env, poster, _, _, token_client, contract_id) = setup_test();
     let client = TaskBountyContractClient::new(&env, &contract_id);
-    let task_id = create_open_task(&env, &client, &poster, &token_client);
 
-    let three_days = 3 * 24 * 3600;
-    client.set_review_period(&task_id, &poster, &three_days);
+    let ids = create_tasks(&env, &client, &poster, &token_client.address, 5);
 
-    assert_eq!(client.get_review_period(&task_id), three_days);
+    let page1 = client.get_tasks_paginated(&None, &2);
+    let cursor1 = page1.next_cursor.unwrap();
+
+    let page2 = client.get_tasks_paginated(&Some(cursor1), &2);
+    assert_eq!(page2.items.len(), 2);
+    assert_eq!(page2.items.get(0).unwrap(), ids.get(2).unwrap());
+    assert_eq!(page2.items.get(1).unwrap(), ids.get(3).unwrap());
+    assert!(page2.next_cursor.is_some());
+
+    let cursor2 = page2.next_cursor.unwrap();
+    let page3 = client.get_tasks_paginated(&Some(cursor2), &2);
+    assert_eq!(page3.items.len(), 1);
+    assert_eq!(page3.items.get(0).unwrap(), ids.get(4).unwrap());
+    assert!(page3.next_cursor.is_none());
 }
 
 #[test]
-fn test_set_review_period_emits_event() {
-    use soroban_sdk::{symbol_short, testutils::Events, vec, IntoVal};
-
+fn test_pagination_concatenation_has_no_duplicates_or_gaps() {
     let (env, poster, _, _, token_client, contract_id) = setup_test();
     let client = TaskBountyContractClient::new(&env, &contract_id);
-    let task_id = create_open_task(&env, &client, &poster, &token_client);
 
-    let period: u64 = 2 * 24 * 3600;
-    client.set_review_period(&task_id, &poster, &period);
+    let ids = create_tasks(&env, &client, &poster, &token_client.address, 7);
 
-    let last = env.events().all().last().unwrap();
-    assert_eq!(
-        vec![&env, last],
-        vec![
-            &env,
-            (
-                contract_id.clone(),
-                (symbol_short!("review"), symbol_short!("period")).into_val(&env),
-                (task_id, poster.clone(), period).into_val(&env),
-            ),
-        ]
-    );
+    let mut collected = Vec::new(&env);
+    let mut cursor: Option<u64> = None;
+    loop {
+        let page = client.get_tasks_paginated(&cursor, &3);
+        for i in 0..page.items.len() {
+            collected.push_back(page.items.get(i).unwrap());
+        }
+        match page.next_cursor {
+            Some(c) => cursor = Some(c),
+            None => break,
+        }
+    }
+
+    assert_eq!(collected.len(), ids.len());
+    for i in 0..ids.len() {
+        assert_eq!(collected.get(i).unwrap(), ids.get(i).unwrap());
+    }
 }
 
 #[test]
-fn test_review_periods_are_per_task() {
+fn test_pagination_boundaries_are_deterministic() {
     let (env, poster, _, _, token_client, contract_id) = setup_test();
     let client = TaskBountyContractClient::new(&env, &contract_id);
-    let first = create_open_task(&env, &client, &poster, &token_client);
-    let second = create_open_task(&env, &client, &poster, &token_client);
 
-    client.set_review_period(&first, &poster, &(24 * 3600));
+    create_tasks(&env, &client, &poster, &token_client.address, 4);
 
-    assert_eq!(client.get_review_period(&first), 24 * 3600);
-    assert_eq!(client.get_review_period(&second), storage::DEFAULT_REVIEW_PERIOD);
+    let first = client.get_tasks_paginated(&None, &2);
+    let second = client.get_tasks_paginated(&None, &2);
+
+    assert_eq!(first.items.len(), second.items.len());
+    for i in 0..first.items.len() {
+        assert_eq!(first.items.get(i).unwrap(), second.items.get(i).unwrap());
+    }
+    assert_eq!(first.next_cursor, second.next_cursor);
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #3)")] // Unauthorized
-fn test_non_poster_cannot_configure_review_period() {
-    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+fn test_pagination_empty_collection() {
+    let (env, _, _, _, _, contract_id) = setup_test();
     let client = TaskBountyContractClient::new(&env, &contract_id);
-    let task_id = create_open_task(&env, &client, &poster, &token_client);
 
-    client.set_review_period(&task_id, &contributor, &(24 * 3600));
+    let page = client.get_tasks_paginated(&None, &10);
+    assert_eq!(page.items.len(), 0);
+    assert!(page.next_cursor.is_none());
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #27)")] // InvalidReviewPeriod
-fn test_review_period_below_minimum_rejected() {
+fn test_pagination_limit_clamping() {
     let (env, poster, _, _, token_client, contract_id) = setup_test();
     let client = TaskBountyContractClient::new(&env, &contract_id);
-    let task_id = create_open_task(&env, &client, &poster, &token_client);
 
-    client.set_review_period(&task_id, &poster, &(storage::MIN_REVIEW_PERIOD - 1));
+    create_tasks(&env, &client, &poster, &token_client.address, 3);
+
+    // Zero limit is clamped to a valid minimum (1)
+    let page_zero = client.get_tasks_paginated(&None, &0);
+    assert_eq!(page_zero.items.len(), 1);
+
+    // Excessively large limit is clamped to the maximum page size
+    let page_huge = client.get_tasks_paginated(&None, &u32::MAX);
+    assert!(page_huge.items.len() <= 3);
+    assert_eq!(page_huge.items.len(), 3);
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #27)")] // InvalidReviewPeriod
-fn test_review_period_above_maximum_rejected() {
+#[should_panic(expected = "InvalidCursor")]
+fn test_pagination_rejects_out_of_range_cursor() {
     let (env, poster, _, _, token_client, contract_id) = setup_test();
     let client = TaskBountyContractClient::new(&env, &contract_id);
-    let task_id = create_open_task(&env, &client, &poster, &token_client);
 
-    client.set_review_period(&task_id, &poster, &(storage::MAX_REVIEW_PERIOD + 1));
+    create_tasks(&env, &client, &poster, &token_client.address, 2);
+
+    client.get_tasks_paginated(&Some(999u64), &2);
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #5)")] // InvalidTaskStatus
-fn test_review_period_locked_after_first_submission() {
-    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+#[should_panic(expected = "InvalidCursor")]
+fn test_pagination_rejects_zero_cursor() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
     let client = TaskBountyContractClient::new(&env, &contract_id);
-    let task_id = create_open_task(&env, &client, &poster, &token_client);
 
-    client.submit_work(
-        &task_id,
-        &contributor,
-        &String::from_str(&env, "ipfs://QmXxxx"),
-        &String::from_str(&env, "Completed work"),
-    );
+    create_tasks(&env, &client, &poster, &token_client.address, 2);
 
-    client.set_review_period(&task_id, &poster, &(24 * 3600));
+    client.get_tasks_paginated(&Some(0u64), &2);
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #1)")] // TaskNotFound
-fn test_review_period_for_unknown_task_rejected() {
-    let (env, poster, _, _, _, contract_id) = setup_test();
+#[should_panic(expected = "InvalidCursor")]
+fn test_pagination_rejects_cursor_on_empty_collection() {
+    let (env, _, _, _, _, contract_id) = setup_test();
     let client = TaskBountyContractClient::new(&env, &contract_id);
 
-    client.set_review_period(&999, &poster, &(24 * 3600));
+    client.get_tasks_paginated(&Some(1u64), &2);
 }

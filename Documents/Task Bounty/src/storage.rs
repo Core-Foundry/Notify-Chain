@@ -4,6 +4,156 @@ use crate::types::{
 };
 use soroban_sdk::{Address, Env, Vec};
 
+/// Maximum number of items returned by a single paginated query.
+pub const MAX_PAGE_LIMIT: u32 = 100;
+
+/// Error codes returned by paginated collection queries.
+pub const ERR_INVALID_CURSOR: u32 = 1;
+pub const ERR_INVALID_LIMIT: u32 = 2;
+
+/// A single page of results along with the cursor for the next page.
+/// `next_cursor` is `None` when there are no further items.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next_cursor: Option<u64>,
+}
+
+fn validate_limit(limit: u32) -> Result<u32, u32> {
+    if limit == 0 || limit > MAX_PAGE_LIMIT {
+        return Err(ERR_INVALID_LIMIT);
+    }
+    Ok(limit)
+}
+
+/// Validates a cursor against the current collection size.
+/// A cursor of `None` starts from the beginning (id 1).
+/// Any cursor greater than `total` is rejected as out-of-range.
+fn resolve_start(cursor: Option<u64>, total: u64) -> Result<u64, u32> {
+    match cursor {
+        None => Ok(1),
+        Some(c) => {
+            if c == 0 || c > total {
+                Err(ERR_INVALID_CURSOR)
+            } else {
+                Ok(c)
+            }
+        }
+    }
+}
+
+/// Paginates a contiguous numeric-ID collection (ids 1..=total) in ascending order.
+/// Returns the page items and the next cursor (the id of the first item of the next page),
+/// or `None` when the collection is exhausted.
+pub fn paginate_ids(env: &Env, total: u64, cursor: Option<u64>, limit: u32) -> Result<Page<u64>, u32> {
+    let limit = validate_limit(limit)?;
+    let start = resolve_start(cursor, total)?;
+
+    let mut items: Vec<u64> = Vec::new(env);
+    if total == 0 || start > total {
+        return Ok(Page {
+            items,
+            next_cursor: None,
+        });
+    }
+
+    let end = core::cmp::min(total, start.saturating_add(limit as u64 - 1));
+    let mut id = start;
+    while id <= end {
+        items.push_back(id);
+        id += 1;
+    }
+
+    let next_cursor = if end < total { Some(end + 1) } else { None };
+    Ok(Page { items, next_cursor })
+}
+
+/// Paginates tasks in ascending ID order.
+pub fn get_tasks_page(env: &Env, cursor: Option<u64>, limit: u32) -> Result<Page<Task>, u32> {
+    let total = get_task_counter(env);
+    let id_page = paginate_ids(env, total, cursor, limit)?;
+    let mut items: Vec<Task> = Vec::new(env);
+    for id in id_page.items.iter() {
+        items.push_back(get_task(env, id));
+    }
+    Ok(Page {
+        items,
+        next_cursor: id_page.next_cursor,
+    })
+}
+
+/// Paginates submissions in ascending ID order.
+pub fn get_submissions_page(
+    env: &Env,
+    cursor: Option<u64>,
+    limit: u32,
+) -> Result<Page<Submission>, u32> {
+    let total = get_submission_counter(env);
+    let id_page = paginate_ids(env, total, cursor, limit)?;
+    let mut items: Vec<Submission> = Vec::new(env);
+    for id in id_page.items.iter() {
+        items.push_back(get_submission(env, id));
+    }
+    Ok(Page {
+        items,
+        next_cursor: id_page.next_cursor,
+    })
+}
+
+/// Paginates disputes in ascending ID order.
+pub fn get_disputes_page(env: &Env, cursor: Option<u64>, limit: u32) -> Result<Page<Dispute>, u32> {
+    let total = get_dispute_counter(env);
+    let id_page = paginate_ids(env, total, cursor, limit)?;
+    let mut items: Vec<Dispute> = Vec::new(env);
+    for id in id_page.items.iter() {
+        items.push_back(get_dispute(env, id));
+    }
+    Ok(Page {
+        items,
+        next_cursor: id_page.next_cursor,
+    })
+}
+
+/// Paginates the submissions belonging to a single task in ascending ID order.
+pub fn get_task_submissions_page(
+    env: &Env,
+    task_id: u64,
+    cursor: Option<u64>,
+    limit: u32,
+) -> Result<Page<u64>, u32> {
+    let limit = validate_limit(limit)?;
+    let all = get_task_submissions(env, task_id);
+    let total = all.len() as u64;
+
+    let start = match cursor {
+        None => 0u64,
+        Some(c) => {
+            if c >= total {
+                return Err(ERR_INVALID_CURSOR);
+            }
+            c
+        }
+    };
+
+    let mut items: Vec<u64> = Vec::new(env);
+    if total == 0 {
+        return Ok(Page {
+            items,
+            next_cursor: None,
+        });
+    }
+
+    let end = core::cmp::min(total, start.saturating_add(limit as u64));
+    let mut idx = start;
+    while idx < end {
+        items.push_back(all.get(idx as u32).unwrap());
+        idx += 1;
+    }
+
+    let next_cursor = if end < total { Some(end) } else { None };
+    Ok(Page { items, next_cursor })
+}
+
 // Storage keys (instance-level, string slices)
 const TASK_COUNTER: &str = "TASK_CNT";
 const SUBMISSION_COUNTER: &str = "SUB_CNT";
@@ -260,9 +410,6 @@ pub fn clear_pending_admin(env: &Env) {
     env.storage().instance().remove(&"PENDING_ADMIN");
 }
 
-
-}
-
 // API credential storage
 pub fn get_api_credentials(env: &Env, organization: &Address) -> Vec<ApiCredential> {
     let key = ("API_KEYS", organization);
@@ -305,4 +452,84 @@ pub fn get_api_key_counter(env: &Env) -> u64 {
         .instance()
         .get(&API_KEY_COUNTER)
         .unwrap_or(0)
+}
+
+/// Paginates an organization's API credentials in ascending order.
+pub fn get_api_credentials_page(
+    env: &Env,
+    organization: &Address,
+    cursor: Option<u64>,
+    limit: u32,
+) -> Result<Page<ApiCredential>, u32> {
+    let limit = validate_limit(limit)?;
+    let all = get_api_credentials(env, organization);
+    let total = all.len() as u64;
+
+    let start = match cursor {
+        None => 0u64,
+        Some(c) => {
+            if c >= total {
+                return Err(ERR_INVALID_CURSOR);
+            }
+            c
+        }
+    };
+
+    let mut items: Vec<ApiCredential> = Vec::new(env);
+    if total == 0 {
+        return Ok(Page {
+            items,
+            next_cursor: None,
+        });
+    }
+
+    let end = core::cmp::min(total, start.saturating_add(limit as u64));
+    let mut idx = start;
+    while idx < end {
+        items.push_back(all.get(idx as u32).unwrap());
+        idx += 1;
+    }
+
+    let next_cursor = if end < total { Some(end) } else { None };
+    Ok(Page { items, next_cursor })
+}
+
+/// Paginates an organization's API credential rotation history in ascending order.
+pub fn get_api_rotation_history_page(
+    env: &Env,
+    organization: &Address,
+    cursor: Option<u64>,
+    limit: u32,
+) -> Result<Page<ApiCredentialRotation>, u32> {
+    let limit = validate_limit(limit)?;
+    let all = get_api_rotation_history(env, organization);
+    let total = all.len() as u64;
+
+    let start = match cursor {
+        None => 0u64,
+        Some(c) => {
+            if c >= total {
+                return Err(ERR_INVALID_CURSOR);
+            }
+            c
+        }
+    };
+
+    let mut items: Vec<ApiCredentialRotation> = Vec::new(env);
+    if total == 0 {
+        return Ok(Page {
+            items,
+            next_cursor: None,
+        });
+    }
+
+    let end = core::cmp::min(total, start.saturating_add(limit as u64));
+    let mut idx = start;
+    while idx < end {
+        items.push_back(all.get(idx as u32).unwrap());
+        idx += 1;
+    }
+
+    let next_cursor = if end < total { Some(end) } else { None };
+    Ok(Page { items, next_cursor })
 }
