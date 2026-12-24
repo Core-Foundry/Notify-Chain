@@ -44,8 +44,12 @@ import {
   SqliteApiIdempotencyStore,
 } from './services/api-idempotency-service';
 import { DestinationService } from './services/destination-service';
+import { TenantUsageService } from './services/tenant-usage-service';
 import { SecurityAuditService } from './services/security-audit';
-import { EventAggregationService } from './services/event-aggregation-service';
+import {
+  EventRecordRetrievalService,
+  NotificationArchiveEventReader,
+} from './services/event-record-retrieval';
 
 dotenv.config();
 
@@ -183,6 +187,16 @@ async function main() {
     archiveStore = new ArchiveStore(db);
     archiveService = new ArchiveService(db, archiveCfg);
     await archiveService.initialize();
+
+    // Unified event record retrieval: active side reads processed_events via
+    // EventDeduplicationService; archived side reads notification_archive via
+    // ArchiveStore (#1319).
+    const eventRecordRetrieval = new EventRecordRetrievalService({
+      activeReader: deduplicationService ?? undefined,
+      archivedReader: archiveStore
+        ? new NotificationArchiveEventReader(archiveStore)
+        : undefined,
+    });
     if (archiveCfg.enabled) {
       archiveService.start();
       logger.info('ArchiveService started');
@@ -206,6 +220,8 @@ async function main() {
       );
       notificationAPI.setScheduleAuditTrail(scheduleAudit);
       notificationAPI.setDestinationService(destinationService);
+      const tenantUsageService = new TenantUsageService(db);
+      notificationAPI.setTenantUsageService(tenantUsageService);
 
       const legacyTemplateRepo = new TemplateRepository(db);
       legacyTemplateService = new TemplateService(legacyTemplateRepo);
@@ -225,6 +241,7 @@ async function main() {
         undefined,
         deliveryReceiptRepository,
       );
+      (scheduler as any).setTenantUsageService?.(tenantUsageService);
       await scheduler.start();
       logger.info('Notification scheduler started successfully');
 
@@ -266,6 +283,7 @@ async function main() {
     archiveService,
     metricsStore,
     eventAggregationService,
+    eventRecordRetrieval,
     healthMonitor,
     deliveryReceiptRepository,
     ledgerRangeBackfill,

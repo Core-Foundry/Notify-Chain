@@ -269,6 +269,77 @@ Unsupported metadata is handled explicitly, never dropped silently: events with 
 **Response `405`** — non-GET methods; the `Allow: GET` header is set.
 
 The default aggregation period is configurable via `EVENT_AGGREGATION_WINDOW_MS` (see `ENVIRONMENT_VARIABLES_AND_SECRETS.md`). Event names carrying a `_v<N>` schema-version suffix are aggregated under their base group.
+### GET /api/events/records/:eventId
+
+Retrieves a single event record through the unified active/archived retrieval interface. Returns the record whether it currently lives in active (`processed_events`) or archival (`notification_archive`) storage, with the origin and archival status explicitly present in every response so callers can tell them apart.
+
+**Query Parameters**
+
+| Name            | Type   | Required | Description                                                       |
+| --------------- | ------ | -------- | ----------------------------------------------------------------- |
+| contractAddress | string | **Yes**  | The Stellar contract address (56 characters starting with `C`)    |
+
+**Response `200` — active record**
+
+```json
+{
+  "success": true,
+  "data": {
+    "origin": "active",
+    "archived": false,
+    "record": {
+      "eventId": "0000000000000001-1",
+      "contractAddress": "CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+      "fingerprint": "testnet:CXXX...:0000000000000001-1",
+      "ledgerNumber": 100,
+      "eventType": "contract",
+      "status": "PROCESSED",
+      "notificationSent": true,
+      "isReorgDuplicate": false,
+      "reorgDetectionCount": 0
+    }
+  }
+}
+```
+
+**Response `200` — archived record**
+
+```json
+{
+  "success": true,
+  "data": {
+    "origin": "archived",
+    "archived": true,
+    "archivedAt": "2026-06-01T00:00:00.000Z",
+    "record": {
+      "id": 42,
+      "originalId": 1001,
+      "eventId": "0000000000000001-1",
+      "contractAddress": "CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+      "notificationType": "discord",
+      "status": "COMPLETED",
+      "archivedAt": "2026-06-01T00:00:00.000Z"
+    }
+  }
+}
+```
+
+| Field     | Type    | Description                                                                   |
+| --------- | ------- | ----------------------------------------------------------------------------- |
+| origin    | string  | `"active"` — record is in `processed_events`; `"archived"` — in the archive   |
+| archived  | boolean | `false` for active records, `true` for archived                                |
+| archivedAt | string | ISO timestamp of archival (present only when `origin === "archived"`)          |
+| record    | object  | Active record shape (`ProcessedEventRecord`) or archived shape (`ArchivedNotification`) |
+
+Active storage is queried first; the archive is consulted only if the event is absent from active records. This preserves correct ordering when an event exists in both (e.g. during a retention race).
+
+**Response `400`** — `contractAddress` is missing or not a valid Stellar address.
+
+**Response `404`** — the event identity is not found in either active or archival storage.
+
+**Response `405`** — non-GET methods; the `Allow: GET` header is set.
+
+**Response `503`** — the retrieval service is not configured.
 
 ---
 

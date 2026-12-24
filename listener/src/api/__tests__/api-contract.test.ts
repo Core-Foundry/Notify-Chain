@@ -326,6 +326,26 @@ describe('API Contract Tests', () => {
       expect(res.status).toBe(200);
       expect(Array.isArray(body.data.events)).toBe(true);
     });
+
+    it('returns offset pagination metadata and reports whether another page exists', async () => {
+      (eventRegistry.getEvents as jest.Mock).mockReturnValueOnce([{ eventId: 'page-2-event' }]);
+      (eventRegistry.count as jest.Mock).mockReturnValue(12);
+
+      const res = await request(server, 'GET', '/api/events?limit=5&offset=5');
+      const body = res.body as any;
+
+      expect(res.status).toBe(200);
+      expect(eventRegistry.getEvents).toHaveBeenCalledWith(5, 5);
+      expect(body.data.pagination).toEqual({
+        itemCount: 12,
+        totalPages: 3,
+        limit: 5,
+        offset: 5,
+        page: 2,
+        totalCount: 12,
+        hasNext: true,
+      });
+    });
   });
 
   describe('GET /api/indexing/health', () => {

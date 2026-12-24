@@ -116,6 +116,27 @@ describe('StellarRpcManager', () => {
       expect(result.reason).toContain('429');
     });
 
+    it('flags 429 responses as rate-limit conditions with parsed Retry-After (#1255)', () => {
+      const err = new Error('Too Many Requests');
+      (err as any).status = 429;
+      (err as any).response = { headers: { 'retry-after': '2' } };
+
+      const result = isRpcFailureCondition(err);
+      expect(result.isFailure).toBe(true);
+      expect(result.isRateLimit).toBe(true);
+      expect(result.retryAfterMs).toBe(2000);
+    });
+
+    it('does not flag non-rate-limit failures as rate-limit conditions (#1255)', () => {
+      const err = new Error('connect ECONNREFUSED');
+      (err as any).code = 'ECONNREFUSED';
+
+      const result = isRpcFailureCondition(err);
+      expect(result.isFailure).toBe(true);
+      expect(result.isRateLimit).toBeFalsy();
+      expect(result.retryAfterMs ?? null).toBeNull();
+    });
+
     it('identifies JSON-RPC server error codes', () => {
       const err = new Error('Internal JSON-RPC node error');
       (err as any).rpcCode = -32603;
@@ -342,6 +363,43 @@ describe('StellarRpcManager', () => {
           previousEndpoint: 'https://primary.stellar.org',
           newEndpoint: 'https://fallback.stellar.org',
         })
+      );
+    });
+
+    it('paces the retry between endpoints when the failure is a rate limit (#1255)', async () => {
+      const manager = new StellarRpcManager({
+        primaryUrl: 'https://primary.stellar.org',
+        fallbackUrls: ['https://fallback.stellar.org'],
+        failureThreshold: 1,
+        // Keep the honoured Retry-After ceiling at 1 ms so the paced retry
+        // path executes without slowing the suite.
+        rateLimitRetryCapMs: 1,
+      });
+
+      let callCount = 0;
+      const op = jest.fn().mockImplementation((_server, url) => {
+        callCount++;
+        if (url === 'https://primary.stellar.org') {
+          const throttleErr = new Error('429 Too Many Requests');
+          (throttleErr as any).status = 429;
+          (throttleErr as any).response = { headers: { 'retry-after': '5' } };
+          return Promise.reject(throttleErr);
+        }
+        return Promise.resolve({ success: true, url });
+      });
+
+      const result = await manager.executeWithFallback(op as any, { operationName: 'getEvents' });
+      expect(result).toEqual({ success: true, url: 'https://fallback.stellar.org' });
+      expect(callCount).toBe(2);
+
+      // The pacing decision was logged before the retried attempt.
+      expect(mockLogger.debug).toHaveBeenCalledWith(
+        'Stellar RPC pacing retry after rate-limit response',
+        expect.objectContaining({
+          operation: 'getEvents',
+          attempt: 1,
+          retryAfterMs: 5000,
+        }),
       );
     });
 

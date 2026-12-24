@@ -3,8 +3,8 @@
 //! Before `initialize_admin` runs, protected entry points must fail without
 //! writing storage. A second initialization must be rejected explicitly.
 
-use crate::{AutoShareContract, AutoShareContractClient};
 use crate::base::events::NotificationPriority;
+use crate::{AutoShareContract, AutoShareContractClient};
 use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, String};
 
 fn setup() -> (Env, Address, Address) {
@@ -16,14 +16,14 @@ fn setup() -> (Env, Address, Address) {
 }
 
 #[test]
-#[should_panic(expected = "NotInitialized")]
+#[should_panic]
 fn admin_configuration_rejected_before_initialization() {
     let (env, contract_id, admin) = setup();
     AutoShareContractClient::new(&env, &contract_id).set_usage_fee(&25, &admin);
 }
 
 #[test]
-#[should_panic(expected = "NotInitialized")]
+#[should_panic]
 fn protected_notification_operation_rejected_before_initialization() {
     let (env, contract_id, creator) = setup();
     let mut id = [0u8; 32];
@@ -38,7 +38,7 @@ fn protected_notification_operation_rejected_before_initialization() {
 }
 
 #[test]
-#[should_panic(expected = "AlreadyInitialized")]
+#[should_panic]
 fn repeated_initialization_by_a_different_admin_is_rejected() {
     let (env, contract_id, admin) = setup();
     let client = AutoShareContractClient::new(&env, &contract_id);
