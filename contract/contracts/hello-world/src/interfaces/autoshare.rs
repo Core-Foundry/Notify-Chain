@@ -1,6 +1,6 @@
 use soroban_sdk::{Address, BytesN, Env, String, Vec};
 
-use crate::base::types::{AutoShareDetails, GroupMember, PaymentHistory};
+use crate::base::types::{AutoShareDetails, GroupMember, PaymentHistory, SubscriptionState};
 
 /// AutoShareTrait defines the interface for the AutoShare contract.
 /// This trait serves as a formal specification that the AutoShareContract implementation
@@ -162,6 +162,29 @@ pub trait AutoShareTrait {
         payment_token: Address,
         payer: Address,
     );
+
+    /// Sets the configurable subscription renewal grace period duration in seconds (admin only).
+    fn set_grace_period(env: Env, grace_period_seconds: u64, admin: Address);
+
+    /// Returns the configured subscription renewal grace period duration in seconds.
+    fn get_grace_period(env: Env) -> u64;
+
+    /// Returns the current subscription state for a group.
+    ///
+    /// The state is derived deterministically from the stored subscription timestamps
+    /// and the configured grace period:
+    /// - `Active`: the subscription is within its paid period.
+    /// - `GracePeriod`: the paid period has elapsed but the grace window has not.
+    /// - `Expired`: the grace window has elapsed.
+    fn get_subscription_state(env: Env, id: BytesN<32>) -> SubscriptionState;
+
+    /// Renews a group's subscription, transitioning it back to `Active`.
+    /// Emits a state transition event when the subscription was in `GracePeriod` or `Expired`.
+    fn renew_subscription(env: Env, id: BytesN<32>, payment_token: Address, payer: Address);
+
+    /// Deterministically moves a subscription from `GracePeriod` to `Expired`
+    /// once the configured grace window has elapsed. Emits a state transition event.
+    fn expire_subscription(env: Env, id: BytesN<32>);
 
     // ============================================================================
     // Payment History

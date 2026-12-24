@@ -1,5 +1,6 @@
 use crate::events;
 use crate::storage;
+use crate::types::{Error, Submission, SubmissionStatus, TaskEligibility, TaskStatus};
 use crate::types::{Error, Submission, SubmissionAcknowledgement, SubmissionStatus, TaskStatus};
 use soroban_sdk::{panic_with_error, token, Address, Env, String};
 use crate::types::{Error, RewardAllocation, Submission, SubmissionStatus, TaskStatus};
@@ -42,6 +43,10 @@ pub fn submit_work(
         panic_with_error!(env, Error::MaxSubmissionsReached);
     }
 
+    // Enforce participation eligibility rules before any state mutation
+    let eligibility = storage::get_task_eligibility(env, task_id);
+    validate_eligibility(env, task_id, &eligibility, &contributor);
+
     // Create submission
     let submission_id = storage::increment_submission_counter(env);
     let submission = Submission {
@@ -71,6 +76,39 @@ pub fn submit_work(
     submission_id
 }
 
+/// Validate a contributor against a task's configured eligibility criteria.
+/// Panics with a meaningful contract error and emits a rejection event on failure.
+pub fn validate_eligibility(
+    env: &Env,
+    task_id: u64,
+    eligibility: &TaskEligibility,
+    contributor: &Address,
+) {
+    // Minimum reputation requirement
+    if let Some(min_reputation) = eligibility.min_reputation {
+        let reputation = storage::get_reputation(env, contributor);
+        if reputation < min_reputation {
+            events::emit_participation_rejected(env, task_id, contributor, Error::EligibilityNotMet);
+            panic_with_error!(env, Error::EligibilityNotMet);
+        }
+    }
+
+    // Allowlist membership requirement
+    if eligibility.require_allowlist {
+        if !storage::is_allowlisted(env, task_id, contributor) {
+            events::emit_participation_rejected(env, task_id, contributor, Error::NotEligible);
+            panic_with_error!(env, Error::NotEligible);
+        }
+    }
+
+    // Maximum concurrent active submissions requirement
+    if let Some(max_active) = eligibility.max_concurrent_submissions {
+        let active = storage::get_active_submission_count(env, contributor);
+        if active >= max_active {
+            events::emit_participation_rejected(env, task_id, contributor, Error::EligibilityNotMet);
+            panic_with_error!(env, Error::EligibilityNotMet);
+        }
+    }
 /// Record the task poster's receipt of a pending submission without approving it.
 pub fn acknowledge_submission(env: &Env, task_id: u64, submission_id: u64, poster: Address) {
     if !storage::task_exists(env, task_id) {

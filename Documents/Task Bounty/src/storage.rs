@@ -1,4 +1,7 @@
 use crate::types::{
+    ApiCredential, ApiCredentialRotation, Dispute, Submission, Task, TaskEligibility,
+};
+use soroban_sdk::{Address, Env, String, Vec};
     ApiCredential, ApiCredentialRotation, Dispute, DisputeEvidenceReference, Submission,
     SubmissionAcknowledgement, Task,
 };
@@ -454,6 +457,78 @@ pub fn get_api_key_counter(env: &Env) -> u64 {
         .unwrap_or(0)
 }
 
+// Task cancellation acknowledgement storage (#1333)
+pub fn has_cancellation_ack(env: &Env, task_id: u64, contributor: &Address) -> bool {
+    let key = ("CANCEL_ACK", task_id, contributor);
+    env.storage().persistent().has(&key)
+}
+
+pub fn set_cancellation_ack(env: &Env, task_id: u64, contributor: &Address, timestamp: u64) {
+    let key = ("CANCEL_ACK", task_id, contributor);
+    env.storage().persistent().set(&key, &timestamp);
+
+    let list_key = ("TASK_ACKS", task_id);
+    let mut acknowledgements = get_task_acknowledgements(env, task_id);
+    acknowledgements.push_back(contributor.clone());
+    env.storage().persistent().set(&list_key, &acknowledgements);
+}
+
+pub fn get_task_acknowledgements(env: &Env, task_id: u64) -> Vec<Address> {
+    let key = ("TASK_ACKS", task_id);
+    env.storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(Vec::new(env))
+}
+
+// Task participation eligibility storage (#1334)
+pub fn get_task_eligibility(env: &Env, task_id: u64) -> TaskEligibility {
+    let key = ("TASK_ELIG", task_id);
+    env.storage().persistent().get(&key).unwrap()
+}
+
+pub fn set_task_eligibility(env: &Env, task_id: u64, eligibility: &TaskEligibility) {
+    let key = ("TASK_ELIG", task_id);
+    env.storage().persistent().set(&key, eligibility);
+}
+
+// Task reference number storage (#1348)
+pub fn get_task_reference(env: &Env, task_id: u64) -> String {
+    let key = ("TASK_REF", task_id);
+    env.storage().persistent().get(&key).unwrap()
+}
+
+pub fn set_task_reference(env: &Env, task_id: u64, reference: &String) {
+    let key = ("TASK_REF", task_id);
+    env.storage().persistent().set(&key, reference);
+}
+
+pub fn get_task_id_by_reference(env: &Env, reference: &String) -> Option<u64> {
+    let key = ("REF_TASK", reference);
+    env.storage().persistent().get(&key)
+}
+
+pub fn set_task_id_by_reference(env: &Env, reference: &String, task_id: u64) {
+    let key = ("REF_TASK", reference);
+    env.storage().persistent().set(&key, &task_id);
+}
+
+pub fn reference_exists(env: &Env, reference: &String) -> bool {
+    let key = ("REF_TASK", reference);
+    env.storage().persistent().has(&key)
+}
+
+pub fn get_task_reference_counter(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&"TASK_REF_CNT")
+        .unwrap_or(0)
+}
+
+pub fn increment_task_reference_counter(env: &Env) -> u64 {
+    let count = get_task_reference_counter(env) + 1;
+    env.storage().instance().set(&"TASK_REF_CNT", &count);
+    count
 /// Paginates an organization's API credentials in ascending order.
 pub fn get_api_credentials_page(
     env: &Env,

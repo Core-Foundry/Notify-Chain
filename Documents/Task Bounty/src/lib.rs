@@ -191,6 +191,42 @@ impl TaskBountyContract {
         task::cancel_task(&env, task_id, poster)
     }
 
+    /// Acknowledge that a contributor is aware a task has been cancelled.
+    pub fn acknowledge_cancellation(env: Env, task_id: u64, contributor: Address) {
+        contributor.require_auth();
+        if storage::is_paused(&env) {
+            panic_with_error!(env, types::Error::ContractPaused);
+        }
+        task::acknowledge_cancellation(&env, task_id, contributor)
+    }
+
+    /// Configure participation eligibility requirements for a task. Poster only.
+    pub fn set_task_eligibility(
+        env: Env,
+        task_id: u64,
+        poster: Address,
+        eligibility: types::TaskEligibility,
+    ) {
+        poster.require_auth();
+        task::set_task_eligibility(&env, task_id, poster, eligibility)
+    }
+
+    /// Return the participation eligibility requirements for a task.
+    pub fn get_task_eligibility(env: Env, task_id: u64) -> types::TaskEligibility {
+        task::get_task_eligibility(&env, task_id)
+    }
+
+    /// Return the human-readable reference for a task.
+    pub fn get_task_reference(env: Env, task_id: u64) -> String {
+        task::get_task_reference(&env, task_id)
+    }
+
+    /// Resolve a task reference back to its task id.
+    pub fn get_task_by_reference(env: Env, reference: String) -> u64 {
+        match task::get_task_by_reference(&env, reference) {
+            Some(task_id) => task_id,
+            None => panic_with_error!(env, types::Error::ReferenceNotFound),
+        }
     /// Configure how long the poster has to review each submission on this
     /// task. Poster only; allowed while the task is open with no submissions.
     pub fn set_review_period(env: Env, task_id: u64, poster: Address, period: u64) {
@@ -451,19 +487,6 @@ impl TaskBountyContract {
             panic_with_error!(env, types::Error::ContractPaused);
         }
 
-        submission::reject_submission(&env, task_id, submission_id, poster, reason)
-    }
-
-    /// Cancel a task and refund the poster
-    ///
-    /// # Arguments
-    /// * `task_id` - ID of the task to cancel
-    /// * `poster` - Address of the task poster (for auth)
-    pub fn cancel_task(env: Env, task_id: u64, poster: Address) {
-        poster.require_auth();
-        if storage::is_paused(&env) {
-            panic_with_error!(env, types::Error::ContractPaused);
-        }
         submission::reject_submission(&env, task_id, submission_id, poster, reason)
     }
 
