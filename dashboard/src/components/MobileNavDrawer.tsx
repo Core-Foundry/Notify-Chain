@@ -31,6 +31,8 @@ export type Tab =
   | 'contract-detail'
   | 'summary';
 
+  | 'event-detail'
+  | 'transaction-trace';
 export interface NavItem {
   id: Tab;
   label: string;

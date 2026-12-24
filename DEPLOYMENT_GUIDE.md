@@ -5,6 +5,7 @@ This guide covers deploying NotifyChain across three environments: **local**, **
 > **Related documents**
 > - Local development workflow → [`LOCAL_DEVELOPMENT.md`](LOCAL_DEVELOPMENT.md)
 > - Smart contract deploy steps → [`DEPLOYMENT_PLAYBOOK.md`](DEPLOYMENT_PLAYBOOK.md)
+> - Contract deployment verification → [`docs/CONTRACT_DEPLOYMENT_VERIFICATION.md`](docs/CONTRACT_DEPLOYMENT_VERIFICATION.md)
 > - Contract upgrade procedure → [`CONTRACT_UPGRADE_GUIDE.md`](CONTRACT_UPGRADE_GUIDE.md)
 > - Troubleshooting → [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)
 > - Database backup and restore → [`docs/DATABASE_BACKUP_RESTORE.md`](docs/DATABASE_BACKUP_RESTORE.md)

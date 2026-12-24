@@ -37,24 +37,51 @@ interface PayloadTreeProps {
   label: string;
   value: unknown;
   depth: number;
+  path: string;
+  fieldCopyStatus: { path: string; status: 'copied' | 'failed' } | null;
+  onCopyField: (path: string, value: unknown) => void;
 }
 
-function PayloadTree({ label, value, depth }: PayloadTreeProps) {
+function PayloadTree({
+  label,
+  value,
+  depth,
+  path,
+  fieldCopyStatus,
+  onCopyField,
+}: PayloadTreeProps) {
   const [expanded, setExpanded] = useState(depth === 0);
 
   const summary = payloadNodeSummary(value);
+  const fieldCopyLabel = `Copy field ${path}`;
+  const fieldCopyText =
+    fieldCopyStatus?.path === path
+      ? fieldCopyStatus.status === 'copied'
+        ? 'Copied'
+        : 'Failed'
+      : 'Copy';
 
   if (summary === null) {
     const leafText = payloadLeafText(value);
     const leafTokens = tokenizeFormattedJson(leafText);
 
     return (
-      <div className="payload-viewer__leaf">
-        <span className="payload-viewer__token payload-viewer__token--key">{label}</span>
-        <span className="payload-viewer__token payload-viewer__token--punctuation">: </span>
-        {leafTokens.map((token, index) => (
-          <TokenSpan key={index} kind={token.kind} text={token.text} />
-        ))}
+      <div className="payload-viewer__leaf-row">
+        <div className="payload-viewer__leaf">
+          <span className="payload-viewer__token payload-viewer__token--key">{label}</span>
+          <span className="payload-viewer__token payload-viewer__token--punctuation">: </span>
+          {leafTokens.map((token, index) => (
+            <TokenSpan key={index} kind={token.kind} text={token.text} />
+          ))}
+        </div>
+        <button
+          type="button"
+          className="payload-viewer__field-copy"
+          aria-label={fieldCopyLabel}
+          onClick={() => onCopyField(path, value)}
+        >
+          {fieldCopyText}
+        </button>
       </div>
     );
   }
@@ -68,28 +95,49 @@ function PayloadTree({ label, value, depth }: PayloadTreeProps) {
 
   return (
     <div className="payload-viewer__node">
-      <button
-        type="button"
-        className="payload-viewer__toggle"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((previous) => !previous)}
-      >
-        <span className="payload-viewer__token payload-viewer__token--key">{label}</span>
-        <span className="payload-viewer__token payload-viewer__token--punctuation">: </span>
-        <span className="payload-viewer__summary">{summary}</span>
-        <span className="payload-viewer__token payload-viewer__token--punctuation">
-          {expanded ? '' : ` ${openMark}…${closeMark}`}
-        </span>
-      </button>
+      <div className="payload-viewer__node-row">
+        <button
+          type="button"
+          className="payload-viewer__toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((previous) => !previous)}
+        >
+          <span className="payload-viewer__token payload-viewer__token--key">{label}</span>
+          <span className="payload-viewer__token payload-viewer__token--punctuation">: </span>
+          <span className="payload-viewer__summary">{summary}</span>
+          <span className="payload-viewer__token payload-viewer__token--punctuation">
+            {expanded ? '' : ` ${openMark}…${closeMark}`}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="payload-viewer__field-copy"
+          aria-label={fieldCopyLabel}
+          onClick={() => onCopyField(path, value)}
+        >
+          {fieldCopyText}
+        </button>
+      </div>
 
       {expanded && (
         <div className="payload-viewer__children">
           <span className="payload-viewer__token payload-viewer__token--punctuation">
             {openMark}
           </span>
-          {entries.map(([childLabel, childValue]) => (
-            <PayloadTree key={childLabel} label={childLabel} value={childValue} depth={depth + 1} />
-          ))}
+          {entries.map(([childLabel, childValue]) => {
+            const childPath = isArray ? `${path}[${childLabel}]` : `${path}.${childLabel}`;
+            return (
+              <PayloadTree
+                key={childLabel}
+                label={childLabel}
+                value={childValue}
+                depth={depth + 1}
+                path={childPath}
+                fieldCopyStatus={fieldCopyStatus}
+                onCopyField={onCopyField}
+              />
+            );
+          })}
           <span className="payload-viewer__token payload-viewer__token--punctuation">
             {closeMark}
           </span>
@@ -110,6 +158,10 @@ function PayloadTree({ label, value, depth }: PayloadTreeProps) {
 export function PayloadViewer({ value, label = 'payload', className = '' }: PayloadViewerProps) {
   const [isRawView, setIsRawView] = useState(false);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [fieldCopyStatus, setFieldCopyStatus] = useState<{
+    path: string;
+    status: 'copied' | 'failed';
+  } | null>(null);
 
   const payload = useMemo(() => formatRawPayload(value), [value]);
   const sanitizedTree = useMemo(() => {
@@ -131,6 +183,28 @@ export function PayloadViewer({ value, label = 'payload', className = '' }: Payl
 
     window.setTimeout(() => setCopyStatus('idle'), 1800);
   }, [originalText]);
+
+  const handleCopyField = useCallback(async (path: string, fieldValue: unknown) => {
+    let text: string;
+    if (typeof fieldValue === 'string') {
+      text = fieldValue;
+    } else if (fieldValue === null || fieldValue === undefined) {
+      text = String(fieldValue);
+    } else if (typeof fieldValue === 'object') {
+      text = JSON.stringify(fieldValue, null, 2) ?? String(fieldValue);
+    } else {
+      text = String(fieldValue);
+    }
+
+    try {
+      const success = await copyTextToClipboard(text);
+      setFieldCopyStatus({ path, status: success ? 'copied' : 'failed' });
+    } catch {
+      setFieldCopyStatus({ path, status: 'failed' });
+    }
+
+    window.setTimeout(() => setFieldCopyStatus(null), 1800);
+  }, []);
 
   return (
     <div
@@ -177,6 +251,14 @@ export function PayloadViewer({ value, label = 'payload', className = '' }: Payl
         </p>
       )}
 
+      {fieldCopyStatus && (
+        <p className="payload-viewer__status" role="status" aria-live="polite">
+          {fieldCopyStatus.status === 'copied'
+            ? `Field copied: ${fieldCopyStatus.path}`
+            : `Copying field failed: ${fieldCopyStatus.path}`}
+        </p>
+      )}
+
       {!payload.isValidJson && (
         <p className="payload-viewer__fallback-note">
           Payload is not valid JSON — displayed as received.
@@ -195,7 +277,14 @@ export function PayloadViewer({ value, label = 'payload', className = '' }: Payl
         </pre>
       ) : sanitizedTree !== null ? (
         <div className="payload-viewer__tree" aria-label="Formatted event payload">
-          <PayloadTree label={label} value={sanitizedTree} depth={0} />
+          <PayloadTree
+            label={label}
+            value={sanitizedTree}
+            depth={0}
+            path={label}
+            fieldCopyStatus={fieldCopyStatus}
+            onCopyField={(path, fieldValue) => void handleCopyField(path, fieldValue)}
+          />
         </div>
       ) : (
         <pre className="payload-viewer__fallback" aria-label="Unparsed event payload">

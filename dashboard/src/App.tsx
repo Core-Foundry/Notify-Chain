@@ -11,11 +11,11 @@ import { NotificationSearchPage } from './pages/NotificationSearchPage';
 import { NotificationPreferencesPage } from './pages/NotificationPreferencesPage';
 import { TemplatesPage } from './pages/TemplatesPage';
 import { ChannelDetailsPage } from './pages/ChannelDetailsPage';
+import { DestinationOverviewPanel } from './components/DestinationOverviewPanel';
 import { RpcBenchmarkPage } from './pages/RpcBenchmarkPage';
 import { NotificationDestinationsPage } from './pages/NotificationDestinationsPage';
 import { ContractDetailPage } from './pages/ContractDetailPage';
 import { AuditHistoryPage } from './pages/AuditHistoryPage';
-import { AdminRouteGuard } from './components/AdminRouteGuard';
 import { TransactionTracePage } from './pages/TransactionTracePage';
 
 import { ThemeToggle } from './components/ThemeToggle';
@@ -28,9 +28,9 @@ import {
 } from './components/MobileNavDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { TimezoneSelector } from './components/TimezoneSelector';
-import { MobileNavDrawer, NAV_ITEMS, type Tab } from './components/MobileNavDrawer';
+import { AppearanceSettings } from './components/AppearanceSettings';
 import { ToastProvider } from './context/ToastContext';
-import { useTheme } from './hooks/useTheme';
+import { syncAppearanceAcrossTabs, useAppearanceStore } from './store/appearanceStore';
 import { useIsMobileNav } from './hooks/useMediaQuery';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { KeyboardShortcutsHelp } from './components/KeyboardShortcutsHelp';
@@ -51,7 +51,11 @@ export function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   const isMobileNav = useIsMobileNav();
-  const { theme, toggleTheme } = useTheme();
+  // Theme and density are global appearance preferences (#1297).
+  const theme = useAppearanceStore((state) => state.theme);
+  const toggleTheme = useAppearanceStore((state) => state.toggleTheme);
+
+  useEffect(() => syncAppearanceAcrossTabs(), []);
 
   const tabListRef = useRef<HTMLDivElement>(null);
   const hamburgerRef = useRef<HTMLButtonElement>(null);
@@ -167,10 +171,6 @@ export function App() {
       </a>
 
       <KeyboardShortcutsHelp isOpen={helpOpen} onClose={handleCloseHelp} />
-      <KeyboardShortcutsHelp
-        isOpen={helpOpen}
-        onClose={handleCloseHelp}
-      />
       <CommandPalette
         isOpen={commandPaletteOpen}
         onClose={handleCloseCommandPalette}
@@ -191,12 +191,9 @@ export function App() {
         themeBar={
           <>
             <SyncStatus />
-            <ThemeToggle theme={theme} onToggle={toggleTheme} />
             <TimezoneSelector />
-            <ThemeToggle
-              theme={theme}
-              onToggle={toggleTheme}
-            />
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+            <AppearanceSettings />
           </>
         }
       >
@@ -311,7 +308,7 @@ function renderPanel(tab: Tab) {
     case 'destinations':
       return (
         <ErrorBoundary section="Notification Destinations">
-          <NotificationDestinationsPage />
+<DestinationOverviewPanel />
         </ErrorBoundary>
       );
 

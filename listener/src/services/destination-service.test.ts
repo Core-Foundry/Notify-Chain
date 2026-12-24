@@ -17,9 +17,23 @@ jest.mock('../utils/logger', () => ({
   sanitizeUrl: (u: string) => u,
 }));
 
+jest.mock('./webhook-sender', () => ({
+  sendWebhook: jest.fn(),
+}));
+
 jest.mock('./scheduled-notification-repository', () => ({
   ScheduledNotificationRepository: jest.fn(),
 }));
+
+jest.mock(
+  '../utils/delivery-window',
+  () => ({
+    isWithinDeliveryWindow: jest.fn(() => ({ allowed: true })),
+    nextDeliveryWindowOpening: jest.fn(),
+    validateDeliveryWindow: jest.fn(),
+  }),
+  { virtual: true },
+);
 
 describe('DestinationService ownership & cross-account protection', () => {
   let db: Database;
@@ -51,6 +65,55 @@ describe('DestinationService ownership & cross-account protection', () => {
     expect(created.status).toBe('connected');
     expect(created.secrets.signingSecret).toEqual({ isSet: true, last4: '1234' });
     expect(JSON.stringify(created)).not.toContain('super-secret-value-1234');
+  });
+
+  it('accepts destination-specific delivery throughput settings', async () => {
+    const created = await service.create('user-a', {
+      provider: 'webhook',
+      displayName: 'Throttled Webhook',
+      settings: {
+        url: 'https://example.com/hooks/throttled',
+        deliveryLimit: '5',
+        deliveryIntervalMs: '1000',
+      },
+      secrets: { signingSecret: 'super-secret-value-1234' },
+    });
+
+    expect(created.settings).toMatchObject({
+      deliveryLimit: '5',
+      deliveryIntervalMs: '1000',
+    });
+  });
+
+  it('rejects incomplete or invalid destination throughput settings', async () => {
+    await expect(
+      service.create('user-a', {
+        provider: 'webhook',
+        displayName: 'Invalid Throughput',
+        settings: {
+          url: 'https://example.com/hooks/invalid',
+          deliveryLimit: '5',
+        },
+        secrets: { signingSecret: 'super-secret-value-1234' },
+      }),
+    ).rejects.toMatchObject({
+      fieldErrors: { deliveryIntervalMs: 'Required when deliveryLimit is set.' },
+    });
+
+    await expect(
+      service.create('user-a', {
+        provider: 'webhook',
+        displayName: 'Invalid Interval',
+        settings: {
+          url: 'https://example.com/hooks/invalid',
+          deliveryLimit: '5',
+          deliveryIntervalMs: '0',
+        },
+        secrets: { signingSecret: 'super-secret-value-1234' },
+      }),
+    ).rejects.toMatchObject({
+      fieldErrors: { deliveryIntervalMs: 'Must be a positive integer.' },
+    });
   });
 
   it('rejects cross-account ownerId spoofing on create and update', async () => {

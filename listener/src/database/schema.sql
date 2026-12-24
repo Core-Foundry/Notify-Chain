@@ -1,4 +1,4 @@
--- Scheduled Notifications Database Schema
+﻿-- Scheduled Notifications Database Schema
 -- SQLite Database Schema for storing and tracking scheduled notifications
 
 -- Main table for scheduled notifications
@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS scheduled_notifications (
   deduplication_key TEXT,                   -- Caller-supplied key; duplicate inserts with the same key are silently skipped
   recurrence_rule TEXT,                     -- Validated recurrence rule JSON (NULL for one-shot notifications)
   occurrence_count INTEGER NOT NULL DEFAULT 0,
-  last_run_at DATETIME
+  last_run_at DATETIME,
+  tenant_id TEXT                            -- Owning tenant/account for usage accounting (issue #1229)
 );
 
 -- Indexes for performance optimization
@@ -300,9 +301,9 @@ CREATE INDEX IF NOT EXISTS idx_processed_events_ledger_contract
 -- Supports isolating/querying events by network (#1168)
 CREATE INDEX IF NOT EXISTS idx_processed_events_network
   ON processed_events(network);
--- (contract_address, event_id) uniqueness is enforced by the guarded
--- ux_processed_events_contract_event index created in Database bootstrap and
--- migration 008, which first audit existing rows for duplicates (#1121).
+-- (network, contract_address, event_id) uniqueness is enforced by the guarded
+-- ux_processed_events_network_contract_event index created in Database
+-- bootstrap and migration 009 after auditing existing rows (#1121/#1168).
 
 -- Per-stage processing latency for an event (#1120). One row per
 -- processed_events record; a NULL stage means it was not measured. Holds
@@ -426,6 +427,24 @@ CREATE INDEX IF NOT EXISTS idx_backpressure_events_timestamp
 CREATE INDEX IF NOT EXISTS idx_backpressure_events_type_timestamp
   ON backpressure_events(event_type, timestamp);
 
+-- Tenant-level notification usage accounting (issue #1229)
+CREATE TABLE IF NOT EXISTS tenant_usage_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL,
+  event_type TEXT NOT NULL CHECK (event_type IN ('notification_created', 'delivery_attempt')),
+  notification_id INTEGER,
+  notification_type TEXT,
+  occurred_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  metadata TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_tenant_usage_tenant_time
+  ON tenant_usage_events(tenant_id, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_tenant_usage_tenant_type_time
+  ON tenant_usage_events(tenant_id, event_type, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_tenant_usage_notification
+  ON tenant_usage_events(notification_id);
+
 -- Persisted notification delivery metrics snapshots for historical analytics
 CREATE TABLE IF NOT EXISTS notification_metrics_snapshots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -542,7 +561,7 @@ CREATE TABLE IF NOT EXISTS schedule_audit_log (
   timestamp DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   from_status TEXT,
   to_status TEXT,
-  -- Identifiers only — do not store full notification payloads here
+  -- Identifiers only â€” do not store full notification payloads here
   details TEXT,
   FOREIGN KEY (scheduled_notification_id) REFERENCES scheduled_notifications(id) ON DELETE RESTRICT
 );

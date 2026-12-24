@@ -21,7 +21,8 @@ For a centralized list of API errors, causes, examples, and troubleshooting step
 9. [User Notification Preferences](#user-notification-preferences)
 10. [Webhooks](#webhooks)
 11. [Rate Limiting](#rate-limiting)
-12. [Error Codes Reference](#error-codes-reference)
+12. [Contract Subscription Registry](#contract-subscription-registry)
+13. [Error Codes Reference](#error-codes-reference)
 
 ---
 
@@ -88,7 +89,7 @@ A service entry's `status` can be `"ok"`, `"error"`, or `"not_configured"`. `"no
 
 ### GET /api/status
 
-Returns the pause status of all configured smart contracts.
+Returns the pause status of all configured smart contracts. Contracts registered at runtime through the contract subscription registry are included alongside those seeded from `CONTRACT_ADDRESSES`.
 
 **Response `200`**
 
@@ -183,13 +184,16 @@ Returns the last report produced by the notification health monitor.
 
 ### GET /api/events
 
-Returns all stored contract events, newest first.
+Returns stored contract events, newest first. Each event includes its `network`
+identifier. When omitted, the `network` query parameter does not filter results,
+preserving the existing all-events behavior.
 
 **Query Parameters**
 
 | Name  | Type   | Required | Description                                                |
 | ----- | ------ | -------- | ---------------------------------------------------------- |
 | limit | number | No       | Maximum number of events to return (default: 20, max: 100) |
+| network | string | No | Configured Stellar network identifier to filter by |
 
 **Response `200`**
 
@@ -201,6 +205,7 @@ Returns all stored contract events, newest first.
       "eventId": "0000000000000000-1",
       "contractAddress": "CCEMX6JKPEUGYAOU4YZP3WBXGPWK7AEFDEDLRXFIDIJPQFMRXTHUVIO",
       "eventName": "autoshare_created",
+      "network": "testnet",
       "ledger": 12345,
       "type": "contract",
       "topic": ["autoshare_created", "GABC..."],
@@ -217,12 +222,56 @@ Returns all stored contract events, newest first.
 | eventId         | string       | Soroban event ID (`ledger-index` format)                 |
 | contractAddress | string       | Contract that emitted the event                          |
 | eventName       | string\|null | Decoded event name (first topic symbol), if decodeable   |
+| network         | string       | Network identifier used to retrieve the event            |
 | ledger          | number       | Ledger sequence containing the event                     |
 | type            | string       | Always `"contract"` for Soroban events                   |
 | topic           | string[]     | Decoded event topics                                     |
 | value           | string       | Base64-encoded XDR event data                            |
 | txHash          | string       | Transaction hash                                         |
 | receivedAt      | number       | Unix timestamp (ms) when the listener received the event |
+
+An unknown `network` identifier returns `400` with the configured network
+identifiers in the error details. Configure accepted query identifiers with
+`STELLAR_NETWORK_IDENTIFIERS`; the active `STELLAR_NETWORK` is always accepted.
+When transaction metadata is present, responses include `metadataVersion: 2`,
+the normalized `txMetadata`, and `rawTxMetadata` so the stored representation
+remains recoverable. Version 1 metadata (the legacy transaction fields,
+without required `metadataStatus` and `missingFields`) is mapped to version 2;
+omitted nullable values are normalized to `null` and status is inferred.
+Version 2 is the current complete shape. Unsupported versions return `422`.
+
+### GET /api/events/batch
+
+Retrieves events by one or more event IDs in a single request.
+
+**Query Parameters**
+
+| Name | Type | Required | Description |
+| ---- | ---- | -------- | ----------- |
+| ids | string | Yes | Comma-separated event IDs; repeated `ids` parameters are also accepted |
+| network | string | No | Configured network identifier used to scope the lookup |
+
+The batch size defaults to 100 requested IDs and is configurable using
+`EVENTS_API_MAX_EVENT_BATCH_SIZE` from 1 to 1000. Duplicate IDs are processed
+once, in their first-requested order. If an ID matches events from multiple
+contracts, all matching events are returned. The response includes
+`requestedCount`, `missingIds`, and `network`; omitted network context means
+the lookup was not network-filtered.
+
+**Response `200`**
+
+```json
+{
+  "count": 1,
+  "requestedCount": 2,
+  "network": "testnet",
+  "missingIds": ["not-found"],
+  "events": [{ "eventId": "evt-1", "network": "testnet" }]
+}
+```
+
+Invalid/empty IDs, unknown networks, or a request above the configured limit
+return `400`.
 
 ---
 
@@ -1525,7 +1574,7 @@ A service entry's `status` field can be `"ok"`, `"error"`, or `"not_configured"`
 
 ### GET /api/status
 
-Returns the pause status of all configured smart contracts.
+Returns the pause status of all configured smart contracts. Contracts registered at runtime through the contract subscription registry are included alongside those seeded from `CONTRACT_ADDRESSES`.
 
 **Response `200`**
 
@@ -1559,6 +1608,93 @@ Returns the pause status of all configured smart contracts.
 ```json
 { "status": "error", "detail": "Internal status check failure" }
 ```
+
+---
+
+## Contract Subscription Registry
+
+The registry holds the contract monitoring configurations the listener supports. It is seeded from `CONTRACT_ADDRESSES` at startup and extended at runtime through `POST /api/contracts`; the polling subscriber reads the registry every cycle, so newly registered contracts are monitored without a restart. Registration requires the `notifications:write` scope; retrieval requires `notifications:read`.
+
+### GET /api/contracts
+
+Returns every registered contract monitoring configuration.
+
+**Response `200`**
+
+```json
+{
+  "success": true,
+  "data": {
+    "count": 1,
+    "contracts": [
+      {
+        "address": "CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        "events": ["*"],
+        "registeredAt": "2026-12-18T10:00:00.000Z",
+        "source": "env"
+      }
+    ]
+  }
+}
+```
+
+| Field       | Type   | Description                                                        |
+| ----------- | ------ | ------------------------------------------------------------------ |
+| count       | number | Number of registered configurations                                |
+| contracts   | array  | One entry per registered contract                                  |
+| address     | string | Stellar contract address                                           |
+| events      | array  | Event names monitored; `*` matches all events                      |
+| userId      | string | Optional per-user notification preference gating                   |
+| retentionDays / retentionPeriodMs | number | Optional per-contract event retention overrides |
+| registeredAt | string | ISO 8601 timestamp of registration                                 |
+| source      | string | `env` (seeded from `CONTRACT_ADDRESSES`) or `api` (registered via this API) |
+
+### POST /api/contracts
+
+Registers a new contract monitoring configuration. The body must be JSON: `{ "address": "C…", "events": ["EventName"] }`, with the same optional `userId`, `retentionDays`, and `retentionPeriodMs` fields accepted by `CONTRACT_ADDRESSES`.
+
+**Response `201`** — the registered configuration, in the success envelope.
+
+```json
+{
+  "success": true,
+  "data": {
+    "address": "CYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY",
+    "events": ["TaskCreated"],
+    "registeredAt": "2026-12-18T10:05:00.000Z",
+    "source": "api"
+  }
+}
+```
+
+**Response `400`** — the body is not valid JSON, or validation failed (`address` must be a 56-character Stellar contract address, `events` a non-empty array of strings).
+
+**Response `409`** — the address is already registered. Duplicate registration is rejected, never silently overwritten; `details.existing` carries the current registration.
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "CONFLICT",
+    "message": "Contract CYYY… is already registered for monitoring",
+    "details": { "existing": { "address": "CYYY…", "events": ["*"], "source": "env" } }
+  }
+}
+```
+
+**Response `415`** — the request did not use `Content-Type: application/json`.
+
+### GET /api/contracts/:address
+
+Returns one registered configuration by contract address.
+
+**Response `200`** — the configuration, in the success envelope.
+
+**Response `400`** — the address is not a valid Stellar contract address.
+
+**Response `404`** — no configuration is registered for that address.
+
+Both endpoints share the standard authentication (`X-API-Key`) and rate-limiting behaviour, and both respond with `503` when the registry is not configured. Unsupported methods on these paths return `405` with an `Allow` header.
 
 ---
 
