@@ -22,6 +22,7 @@ import {
   rpcThrottleController,
 } from './rpc-throttle-controller';
 import { normalizeSorobanEvent } from './event-normalization';
+import { getNormalizationRuleRegistry } from './event-normalization-rules';
 import {
   createEventProcessingProvenance,
   provenanceDiagnostic,
@@ -688,6 +689,7 @@ export class EventSubscriber {
     timer.start('decodeValidation');
     const normalized = normalizeSorobanEvent(event, {
       contractAddress: contractConfig.address,
+      rules: getNormalizationRuleRegistry(),
       network: this.config.stellarNetwork,
       ingestionPath: this.lastCursors.has(contractConfig.address) ? 'rpc-poll' : 'backfill',
       processingStages: ['payload-validation', 'event-normalization'],
