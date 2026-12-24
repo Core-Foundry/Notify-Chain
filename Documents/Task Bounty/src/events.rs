@@ -1,6 +1,5 @@
 use crate::types::{ApiCredential, ApiCredentialRotation, Task};
-use crate::types::Task;
-use soroban_sdk::{symbol_short, Address, Env, String, Symbol};
+use soroban_sdk::{symbol_short, Address, Env, String};
 
 /// Emit TaskCreated event
 pub fn emit_task_created(env: &Env, task: &Task) {
@@ -35,6 +34,20 @@ pub fn emit_work_submitted(
     );
 }
 
+/// Emit SubmissionAcknowledged event
+pub fn emit_submission_acknowledged(
+    env: &Env,
+    task_id: u64,
+    submission_id: u64,
+    poster: &Address,
+    acknowledged_at: u64,
+) {
+    env.events().publish(
+        (symbol_short!("sub"), symbol_short!("received")),
+        (task_id, submission_id, poster.clone(), acknowledged_at),
+    );
+}
+
 /// Emit SubmissionApproved event
 pub fn emit_submission_approved(
     env: &Env,
@@ -62,6 +75,15 @@ pub fn emit_submission_rejected(
     );
 }
 
+/// Emit ReviewPeriodSet event: the task creator configured how long they
+/// have to review each submission.
+pub fn emit_review_period_set(env: &Env, task_id: u64, poster: &Address, period: u64) {
+    env.events().publish(
+        (symbol_short!("review"), symbol_short!("period")),
+        (task_id, poster.clone(), period),
+    );
+}
+
 /// Emit TaskCancelled event
 pub fn emit_task_cancelled(env: &Env, task_id: u64, poster: &Address) {
     env.events().publish(
@@ -77,10 +99,79 @@ pub fn emit_dispute_raised(
     submission_id: u64,
     raiser: &Address,
     reason: &String,
+    resolution_deadline: u64,
 ) {
     env.events().publish(
-        (symbol_short!("dispute"), symbol_short!("raised")),
-        (task_id, submission_id, raiser.clone(), reason.clone()),
+        (symbol_short!("disp"), symbol_short!("raised")),
+        (
+            task_id,
+            submission_id,
+            raiser.clone(),
+            reason.clone(),
+            resolution_deadline,
+        ),
+    );
+}
+
+/// Emit DisputeResolved event
+pub fn emit_dispute_resolved(
+    env: &Env,
+    dispute_id: u64,
+    task_id: u64,
+    submission_id: u64,
+    resolver: &Address,
+    ruling: &String,
+) {
+    env.events().publish(
+        (symbol_short!("disp"), symbol_short!("resolved")),
+        (
+            dispute_id,
+            task_id,
+            submission_id,
+            resolver.clone(),
+            ruling.clone(),
+        ),
+    );
+}
+
+/// Emit DisputeEvidenceRegistered event
+pub fn emit_dispute_evidence_registered(
+    env: &Env,
+    dispute_id: u64,
+    submitter: &Address,
+    reference: &String,
+    submitted_at: u64,
+) {
+    env.events().publish(
+        (symbol_short!("disp"), symbol_short!("evidence")),
+        (
+            dispute_id,
+            submitter.clone(),
+            reference.clone(),
+            submitted_at,
+        ),
+    );
+}
+
+/// Emit DisputeEscalated event — fired when the resolution deadline expires
+/// and an authorized party triggers escalation.
+pub fn emit_dispute_escalated(
+    env: &Env,
+    dispute_id: u64,
+    task_id: u64,
+    submission_id: u64,
+    escalated_by: &Address,
+    resolution_deadline: u64,
+) {
+    env.events().publish(
+        (symbol_short!("disp"), symbol_short!("escalatd")),
+        (
+            dispute_id,
+            task_id,
+            submission_id,
+            escalated_by.clone(),
+            resolution_deadline,
+        ),
     );
 }
 
@@ -116,5 +207,29 @@ pub fn emit_api_key_revoked(env: &Env, organization: &Address, credential_id: u6
     env.events().publish(
         (symbol_short!("api"), symbol_short!("revoke")),
         (organization.clone(), credential_id),
+    );
+}
+
+/// Emit AdminTransferProposed event
+pub fn emit_admin_transfer_proposed(env: &Env, current_admin: &Address, proposed_admin: &Address) {
+    env.events().publish(
+        (symbol_short!("admin"), symbol_short!("proposed")),
+        (current_admin.clone(), proposed_admin.clone()),
+    );
+}
+
+/// Emit AdminTransferAccepted event
+pub fn emit_admin_transfer_accepted(env: &Env, new_admin: &Address) {
+    env.events().publish(
+        (symbol_short!("admin"), symbol_short!("accepted")),
+        new_admin.clone(),
+    );
+}
+
+/// Emit AdminTransferCancelled event
+pub fn emit_admin_transfer_cancelled(env: &Env, admin: &Address) {
+    env.events().publish(
+        (symbol_short!("admin"), symbol_short!("cancel")),
+        admin.clone(),
     );
 }

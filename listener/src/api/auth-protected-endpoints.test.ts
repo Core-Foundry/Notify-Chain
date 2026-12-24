@@ -50,6 +50,19 @@ const BASE_OPTIONS: EventsServerOptions = {
   // Stub scheduler so the import endpoint gets past the availability check.
   notificationAPI: {
     scheduleNotification: jest.fn().mockResolvedValue({ id: 1 }),
+    getDeadLetterQueue: jest.fn().mockResolvedValue([
+      {
+        id: 12,
+        originalNotificationId: 34,
+        notificationType: 'webhook',
+        targetRecipient: 'https://example.test/hook',
+        payload: '{}',
+        failureReason: 'permanent failure',
+        retryCount: 3,
+        retryHistory: [],
+      },
+    ]),
+    retryDeadLetterNotification: jest.fn().mockResolvedValue(true),
   } as unknown as NotificationAPI,
 };
 
@@ -106,6 +119,16 @@ function expectUnauthorized(res: Response): void {
 const API_KEY_ENDPOINTS: Array<{ name: string; method: string; path: string; body?: string; headers?: http.OutgoingHttpHeaders }> = [
   { name: 'GET /api/notifications/history', method: 'GET', path: '/api/notifications/history' },
   { name: 'GET /api/v1/notifications/history', method: 'GET', path: '/api/v1/notifications/history' },
+  {
+    name: 'GET /api/notifications/dead-letter',
+    method: 'GET',
+    path: '/api/notifications/dead-letter',
+  },
+  {
+    name: 'POST /api/notifications/dead-letter/:id/retry',
+    method: 'POST',
+    path: '/api/notifications/dead-letter/12/retry',
+  },
   {
     name: 'POST /api/notifications/import',
     method: 'POST',
@@ -230,6 +253,40 @@ describe('API-key protected endpoints', () => {
         expect(res.body).not.toHaveProperty('records');
         expect(JSON.stringify(res.body)).not.toContain(PRIMARY_KEY);
       });
+
+    });
+  });
+
+  describe('dead-letter queue management', () => {
+    it('lists persisted dead-letter entries', async () => {
+      const res = await request(server, {
+        method: 'GET',
+        path: '/api/notifications/dead-letter',
+        headers: { 'X-API-Key': PRIMARY_KEY },
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.total).toBe(1);
+      expect(res.body.data.entries[0]).toEqual(
+        expect.objectContaining({
+          id: 12,
+          failureReason: 'permanent failure',
+          retryHistory: [],
+        }),
+      );
+    });
+
+    it('manually requeues a dead-letter entry', async () => {
+      const res = await request(server, {
+        method: 'POST',
+        path: '/api/notifications/dead-letter/12/retry',
+        headers: { 'X-API-Key': PRIMARY_KEY },
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toEqual({ id: 12, requeued: true });
     });
   });
 

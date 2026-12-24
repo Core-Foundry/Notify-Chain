@@ -22,6 +22,7 @@ import {
 import {
   validateCorsOrigin,
   CorsValidationError,
+  isSensitiveEnvironment,
 } from './utils/cors-validator';
 import { validateSecrets } from './config/validate-secrets';
 import { ConfigurationSchemaValidator, APP_CONFIG_SCHEMA } from './config-schema';
@@ -32,6 +33,7 @@ import {
   DEFAULT_RETRYABLE_FAILURE_TYPES,
   parseRetryableFailureTypes,
 } from './services/retry-policy';
+import { resolveRetryBackoffConfig } from './utils/retry-backoff-config';
 import type { CircuitBreakerConfig } from './services/circuit-breaker';
 import {
   SUPPORTED_LOG_FORMATS,
@@ -168,7 +170,6 @@ function validateContractAddresses(value: unknown): ContractConfig[] {
   if (value.length === 0) {
     throw new ConfigError(
       'CONTRACT_ADDRESSES is empty. The listener requires at least one contract to monitor. ' +
-        'Add contract configurations or the service will not process any events.'
         'Add contract configurations or the service will not process any events.',
     );
   }
@@ -182,6 +183,9 @@ function validateContractAddresses(value: unknown): ContractConfig[] {
 
     const address = (item as any).address;
     const events = (item as any).events;
+    const userId = (item as any).userId;
+    const retentionDays = (item as any).retentionDays;
+    const retentionPeriodMs = (item as any).retentionPeriodMs;
 
     if (typeof address !== 'string' || !address.trim()) {
       throw new ConfigError(`CONTRACT_ADDRESSES[${index}].address must be a non-empty string.`);
@@ -193,9 +197,24 @@ function validateContractAddresses(value: unknown): ContractConfig[] {
       );
     }
 
+    if (retentionDays !== undefined) {
+      if (typeof retentionDays !== 'number' || !Number.isInteger(retentionDays) || retentionDays < 1) {
+        throw new ConfigError(`CONTRACT_ADDRESSES[${index}].retentionDays must be a positive integer.`);
+      }
+    }
+
+    if (retentionPeriodMs !== undefined) {
+      if (typeof retentionPeriodMs !== 'number' || !Number.isInteger(retentionPeriodMs) || retentionPeriodMs < 1) {
+        throw new ConfigError(`CONTRACT_ADDRESSES[${index}].retentionPeriodMs must be a positive integer.`);
+      }
+    }
+
     return {
       address: address.trim(),
       events: events.map((event) => event.trim()),
+      ...(userId && typeof userId === 'string' ? { userId: userId.trim() } : {}),
+      ...(retentionDays !== undefined ? { retentionDays } : {}),
+      ...(retentionPeriodMs !== undefined ? { retentionPeriodMs } : {}),
     };
   });
 }
@@ -292,7 +311,6 @@ function loadCleanupConfig(): AppCleanupConfig {
       executionLogs: parseOptionalIntegerEnv('EXECUTION_LOG_RETENTION_MS'),
       rateLimitEvents: parseOptionalIntegerEnv('RATE_LIMIT_EVENT_RETENTION_MS'),
     },
-    notificationRetentionMs: parseIntegerEnv('NOTIFICATION_RETENTION_MS', String(7 * 24 * 60 * 60 * 1000)),
     notificationRetentionMs: parseIntegerEnv(
       'NOTIFICATION_RETENTION_MS',
       String(7 * 24 * 60 * 60 * 1000),
@@ -318,7 +336,6 @@ function loadAnalyticsConfig(): AnalyticsConfig {
 function loadRetrySchedulerConfig(policy: RetryPolicyOptions): RetrySchedulerOptions {
   return {
     enabled: trimEnv('RETRY_SCHEDULER_ENABLED') !== 'false',
-    webhookTimeoutMs: parseIntegerEnv('WEBHOOK_DELIVERY_TIMEOUT_MS', '10000'),
     pollIntervalMs: parseIntegerEnv('RETRY_SCHEDULER_POLL_INTERVAL_MS', '15000'),
     lockTimeoutMs: parseIntegerEnv('RETRY_SCHEDULER_LOCK_TIMEOUT_MS', '60000'),
     processorId: trimEnv('RETRY_SCHEDULER_PROCESSOR_ID'),
@@ -333,10 +350,6 @@ function loadRetrySchedulerConfig(policy: RetryPolicyOptions): RetrySchedulerOpt
     // types are worth retrying.
     maxAttempts: policy.maxAttempts,
     retryableFailureTypes: policy.retryableFailureTypes,
-    webhookTimeoutMs: parseIntegerEnv(
-      'WEBHOOK_TIMEOUT_MS',
-      String(DEFAULT_WEBHOOK_TIMEOUT_MS)
-    ),
     webhookTimeoutMs: parseIntegerEnv('WEBHOOK_TIMEOUT_MS', String(DEFAULT_WEBHOOK_TIMEOUT_MS)),
   };
 }
@@ -432,6 +445,11 @@ function loadBackfillConfig(): BackfillConfig {
  * resource consumption.
  *
  * Default: enabled, 10 requests per second, burst of 20, 1s throttle delay.
+ *
+ * Adaptive provider-throttle handling (#1255) is configured alongside the
+ * token bucket: RPC_RATE_LIMIT_ADAPTIVE (on unless "false"), a jittered
+ * exponential backoff schedule for throttle pauses, a Retry-After honour
+ * ceiling, and a ceiling for the adaptive poll interval.
  */
 function loadRpcRateLimitConfig(): RpcRateLimitConfig {
   return {
@@ -439,6 +457,15 @@ function loadRpcRateLimitConfig(): RpcRateLimitConfig {
     maxRequestsPerSecond: parseIntegerEnv('RPC_RATE_LIMIT_MAX_REQUESTS_PER_SECOND', '10'),
     burstSize: parseIntegerEnv('RPC_RATE_LIMIT_BURST_SIZE', '20'),
     throttleDelayMs: parseIntegerEnv('RPC_RATE_LIMIT_THROTTLE_DELAY_MS', '1000'),
+    adaptivePolling: trimEnv('RPC_RATE_LIMIT_ADAPTIVE') !== 'false',
+    maxPollIntervalMs: parseIntegerEnv('RPC_RATE_LIMIT_MAX_POLL_INTERVAL_MS', '300000'),
+    maxRetryAfterMs: parseIntegerEnv('RPC_RATE_LIMIT_RETRY_AFTER_MAX_MS', '60000'),
+    backoff: {
+      initialDelayMs: parseIntegerEnv('RPC_RATE_LIMIT_BACKOFF_INITIAL_MS', '1000'),
+      multiplier: parseIntegerEnv('RPC_RATE_LIMIT_BACKOFF_MULTIPLIER', '2'),
+      maxDelayMs: parseIntegerEnv('RPC_RATE_LIMIT_BACKOFF_MAX_MS', '60000'),
+      jitter: trimEnv('RPC_RATE_LIMIT_JITTER') !== 'false',
+    },
   };
 }
 
@@ -449,6 +476,7 @@ function loadRpcFallbackConfig(fallbackUrls: string[]): RpcFallbackConfig {
     cooldownMs: parseIntegerEnv('RPC_COOLDOWN_MS', '60000'),
     requestTimeoutMs: parseIntegerEnv('RPC_REQUEST_TIMEOUT_MS', '10000'),
     maxRetries: parseOptionalIntegerEnv('RPC_MAX_RETRIES'),
+    failbackToPrimary: (trimEnv('RPC_FAILBACK_ENABLED') ?? 'true').toLowerCase() !== 'false',
   };
 }
 
@@ -468,6 +496,8 @@ function parseScheduleRecoveryPolicy(): 'EXECUTE' | 'EXPIRE' | 'REQUIRE_INTERVEN
   throw new ConfigError(
     'SCHEDULE_RECOVERY_POLICY must be one of EXECUTE, EXPIRE, REQUIRE_INTERVENTION.',
   );
+}
+
 function loadEventBatchingConfig(): EventBatchingConfig {
   return {
     enabled: parseBooleanEnv('EVENT_BATCHING_ENABLED', false),
@@ -514,7 +544,6 @@ export function loadConfig(): Config {
     new Set([
       ...explicitFallbacks,
       ...(allRpcUrlsFromEnv.length > 1 ? allRpcUrlsFromEnv.slice(1) : []),
-    ])
     ]),
   ).filter((url) => url !== primaryRpcUrl);
 
@@ -527,7 +556,6 @@ export function loadConfig(): Config {
     stellarRpcFallbackUrls: combinedFallbacks,
     stellarRpcUrls,
     rpcFallback,
-    stellarNetworkPassphrase: trimEnv('STELLAR_NETWORK_PASSPHRASE') || 'Test SDF Network ; September 2015',
     stellarNetworkPassphrase:
       trimEnv('STELLAR_NETWORK_PASSPHRASE') || 'Test SDF Network ; September 2015',
     contractAddresses: validateContractAddresses(rawContractAddresses),
@@ -536,7 +564,11 @@ export function loadConfig(): Config {
     maxReconnectAttempts: parseIntegerEnv('MAX_RECONNECT_ATTEMPTS', '5'),
     reconnectDelayMs: parseIntegerEnv('RECONNECT_DELAY_MS', '5000'),
     eventsApiPort: parseIntegerEnv('EVENTS_API_PORT', '8787'),
-    eventsApiCorsOrigin: trimEnv('EVENTS_API_CORS_ORIGIN') || 'http://localhost:5173',
+    // Production/staging must configure this explicitly (#1133): falling
+    // back to a localhost default would silently permit a dev-only origin.
+    eventsApiCorsOrigin:
+      trimEnv('EVENTS_API_CORS_ORIGIN') ||
+      (isSensitiveEnvironment(process.env.NODE_ENV) ? '' : 'http://localhost:5173'),
     databasePath: trimEnv('DATABASE_PATH') || './data/notifications.db',
     discord,
     retryQueue: {
@@ -567,6 +599,7 @@ export function loadConfig(): Config {
       timingBufferMs: parseIntegerEnv('SCHEDULER_TIMING_BUFFER_MS', '60000'),
       recoveryPolicy: parseScheduleRecoveryPolicy(),
       missedSchedulePolicy: parseMissedSchedulePolicy(trimEnv('SCHEDULER_MISSED_POLICY')),
+      maxSchedulingHorizonMs: loadMaxSchedulingHorizonMs(),
     },
     retryScheduler: loadRetrySchedulerConfig(retryPolicy),
     retryPolicy,
@@ -638,7 +671,8 @@ export function validateConfig(config: Config): void {
         );
       }
     } catch {
-      errors.push(`STELLAR_RPC_URL is not a valid URL (received: "${config.stellarRpcUrl}").`);
+      // The raw value is not echoed: a malformed URL may still embed a credential.
+      errors.push('STELLAR_RPC_URL is not a valid URL.');
     }
   }
 
@@ -657,14 +691,8 @@ export function validateConfig(config: Config): void {
           );
         }
       } catch {
-        errors.push(
-          `Fallback RPC URL at index ${idx} is not a valid URL (received: "${fbUrl}").`
-        );
-            `Fallback RPC URL at index ${idx} must use HTTP or HTTPS protocol (received: "${url.protocol}").`,
-          );
-        }
-      } catch {
-        errors.push(`Fallback RPC URL at index ${idx} is not a valid URL (received: "${fbUrl}").`);
+        // The raw value is not echoed: a malformed URL may still embed a credential.
+        errors.push(`Fallback RPC URL at index ${idx} is not a valid URL.`);
       }
     }
   }
@@ -672,17 +700,6 @@ export function validateConfig(config: Config): void {
   if (config.rpcFallback) {
     if (config.rpcFallback.failureThreshold < 1) {
       errors.push(
-        `RPC_FAILURE_THRESHOLD must be >= 1 (received: ${config.rpcFallback.failureThreshold}).`
-      );
-    }
-    if (config.rpcFallback.cooldownMs < 0) {
-      errors.push(
-        `RPC_COOLDOWN_MS must be >= 0 (received: ${config.rpcFallback.cooldownMs}).`
-      );
-    }
-    if (config.rpcFallback.requestTimeoutMs < 500) {
-      errors.push(
-        `RPC_REQUEST_TIMEOUT_MS must be at least 500 ms (received: ${config.rpcFallback.requestTimeoutMs}).`
         `RPC_FAILURE_THRESHOLD must be >= 1 (received: ${config.rpcFallback.failureThreshold}).`,
       );
     }
@@ -748,8 +765,14 @@ export function validateConfig(config: Config): void {
     errors.push(`EVENTS_API_PORT must be between 1 and 65535 (received: ${config.eventsApiPort}).`);
   }
 
-  // Validate CORS configuration during startup (#689)
-  if (config.eventsApiCorsOrigin) {
+  // Validate CORS configuration during startup (#689, #1133)
+  if (!config.eventsApiCorsOrigin) {
+    if (isSensitiveEnvironment(process.env.NODE_ENV)) {
+      errors.push(
+        'EVENTS_API_CORS_ORIGIN must be explicitly configured in production/staging environments.',
+      );
+    }
+  } else {
     try {
       validateCorsOrigin({
         corsOrigin: config.eventsApiCorsOrigin,
@@ -809,6 +832,13 @@ export function validateConfig(config: Config): void {
           }
         });
       }
+
+      if (contract.retentionDays !== undefined && (contract.retentionDays < 1 || !Number.isInteger(contract.retentionDays))) {
+        errors.push(`CONTRACT_ADDRESSES[${index}].retentionDays must be a positive integer.`);
+      }
+      if (contract.retentionPeriodMs !== undefined && (contract.retentionPeriodMs < 1 || !Number.isInteger(contract.retentionPeriodMs))) {
+        errors.push(`CONTRACT_ADDRESSES[${index}].retentionPeriodMs must be a positive integer.`);
+      }
     });
   }
 
@@ -852,7 +882,6 @@ export function validateConfig(config: Config): void {
     if (config.scheduler.concurrency < 1) {
       errors.push(
         `WORKER_CONCURRENCY must be >= 1 (received: ${config.scheduler.concurrency}). ` +
-          'Set the number of notifications processed concurrently per poll cycle.'
           'Set the number of notifications processed concurrently per poll cycle.',
       );
     }
@@ -921,7 +950,6 @@ export function validateConfig(config: Config): void {
       config.retryPolicy.maxAttempts !== undefined &&
       config.retryPolicy.maxAttempts < 1
     ) {
-    if (config.retryPolicy.maxAttempts !== undefined && config.retryPolicy.maxAttempts < 1) {
       errors.push(
         `RETRY_POLICY_MAX_ATTEMPTS must be >= 1 (received: ${config.retryPolicy.maxAttempts}). ` +
           'A value of 1 disables retries entirely.',
@@ -1007,9 +1035,6 @@ export function validateConfig(config: Config): void {
     }
   }
 
-  // ── Backfill ───────────────────────────────────────────────────────────────
-  if (config.backfill) {
-    if (config.backfill.maxLedgers < 0) {
   // ── Event queue ────────────────────────────────────────────────────────────
   if (config.eventQueue?.maxConcurrency !== undefined && config.eventQueue.maxConcurrency < 1) {
     errors.push(
@@ -1039,7 +1064,6 @@ export function validateConfig(config: Config): void {
       errors.push(
         `RPC_RATE_LIMIT_BURST_SIZE must be >= 1 ` +
           `(received: ${config.rpcRateLimit.burstSize}).`,
-        `RPC_RATE_LIMIT_BURST_SIZE must be >= 1 ` + `(received: ${config.rpcRateLimit.burstSize}).`,
       );
     }
     if (config.rpcRateLimit.throttleDelayMs < 0) {
@@ -1047,6 +1071,39 @@ export function validateConfig(config: Config): void {
         `RPC_RATE_LIMIT_THROTTLE_DELAY_MS must be >= 0 ` +
           `(received: ${config.rpcRateLimit.throttleDelayMs}).`,
       );
+    }
+
+    // ── Adaptive provider throttling (#1255) ──────────────────────────────
+    if (config.rpcRateLimit.adaptivePolling === false && config.rpcRateLimit.backoff) {
+      errors.push(
+        'RPC_RATE_LIMIT_ADAPTIVE cannot be false while RPC_RATE_LIMIT_BACKOFF_* variables are set; ' +
+          'remove the backoff overrides or re-enable adaptive throttling.',
+      );
+    }
+    if (
+      config.rpcRateLimit.maxRetryAfterMs !== undefined &&
+      config.rpcRateLimit.maxRetryAfterMs < 0
+    ) {
+      errors.push(
+        `RPC_RATE_LIMIT_RETRY_AFTER_MAX_MS must be >= 0 ` +
+          `(received: ${config.rpcRateLimit.maxRetryAfterMs}).`,
+      );
+    }
+    if (
+      config.rpcRateLimit.maxPollIntervalMs !== undefined &&
+      config.rpcRateLimit.maxPollIntervalMs < config.pollIntervalMs
+    ) {
+      errors.push(
+        `RPC_RATE_LIMIT_MAX_POLL_INTERVAL_MS must be >= POLL_INTERVAL_MS ` +
+          `(${config.pollIntervalMs}); received ${config.rpcRateLimit.maxPollIntervalMs}.`,
+      );
+    }
+    if (config.rpcRateLimit.backoff) {
+      try {
+        resolveRetryBackoffConfig(config.rpcRateLimit.backoff);
+      } catch (err) {
+        errors.push(`RPC_RATE_LIMIT_BACKOFF_* invalid: ${(err as Error).message}`);
+      }
     }
   }
 

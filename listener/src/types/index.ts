@@ -18,6 +18,16 @@ export interface ContractConfig {
   events: string[];
   /** Optional user ID for per-user notification preference gating */
   userId?: string;
+  /**
+   * Optional retention period for events emitted by this contract, in milliseconds.
+   * When set, overrides the default event retention policy.
+   */
+  retentionPeriodMs?: number;
+  /**
+   * Optional retention period for events emitted by this contract, in days.
+   * Convenience alternative to retentionPeriodMs (1 day = 86,400,000 ms).
+   */
+  retentionDays?: number;
 }
 
 export interface DiscordConfig {
@@ -165,6 +175,8 @@ export interface SchedulerConfig {
   concurrency: number;
   timingBufferMs: number;
   recoveryPolicy: 'EXECUTE' | 'EXPIRE' | 'REQUIRE_INTERVENTION';
+  missedSchedulePolicy?: 'execute' | 'expire' | 'intervene';
+  maxSchedulingHorizonMs?: number | null;
 }
 
 export interface EventQueueConfig {
@@ -327,6 +339,30 @@ export interface RpcRateLimitConfig {
   burstSize: number;
   /** Delay in ms to apply when throttled (default: 1000). */
   throttleDelayMs: number;
+  /**
+   * Adaptive provider-throttle handling (#1255): detect HTTP 429 /
+   * provider rate-limit responses, honour Retry-After, apply jittered
+   * exponential backoff, and widen the polling interval while throttling
+   * persists. Enabled unless `RPC_RATE_LIMIT_ADAPTIVE=false`.
+   */
+  adaptivePolling?: boolean;
+  /**
+   * Ceiling for the adaptive poll interval while a provider is throttling
+   * (`RPC_RATE_LIMIT_MAX_POLL_INTERVAL_MS`, default 300000 ms).
+   */
+  maxPollIntervalMs?: number;
+  /**
+   * Ceiling applied to any honoured Retry-After value
+   * (`RPC_RATE_LIMIT_RETRY_AFTER_MAX_MS`, default 60000 ms), so a
+   * misbehaving endpoint cannot stall ingestion indefinitely.
+   */
+  maxRetryAfterMs?: number;
+  /**
+   * Backoff parameters for throttle pauses. Validated by the shared
+   * `resolveRetryBackoffConfig`; defaults to 1s initial, multiplier 2,
+   * 60s cap, jitter enabled.
+   */
+  backoff?: PartialRetryBackoffConfig;
 }
 
 /** Configuration for fallback RPC endpoints and automatic failover. */
@@ -341,11 +377,19 @@ export interface RpcFallbackConfig {
   requestTimeoutMs: number;
   /** Maximum number of endpoint retries for a single operation across pool (default: pool size) */
   maxRetries?: number;
+  /**
+   * When true (default), the manager returns to the highest-priority endpoint
+   * (the primary first) once its cooldown has elapsed, instead of staying on a
+   * fallback indefinitely. Controlled by `RPC_FAILBACK_ENABLED`.
+   */
+  failbackToPrimary?: boolean;
 }
 
 /** Operational status metrics for an RPC endpoint */
 export interface RpcEndpointStatus {
   url: string;
+  /** Credential-free form of `url`, safe to log or expose via APIs. */
+  redactedUrl?: string;
   isPrimary: boolean;
   status: 'healthy' | 'degraded' | 'unhealthy';
   consecutiveFailures: number;
@@ -629,3 +673,7 @@ export class ListenerApiClient {
     return parsed as T;
   }
 }
+
+export * from './retention';
+export * from './delivery-receipt';
+

@@ -157,10 +157,8 @@ fn benchmark_gas_usage() {
     env.mock_all_auths();
     env.cost_estimate().budget().reset_unlimited();
 
-    let client = AutoShareContractClient::new(
-        &env,
-        &env.register_contract(None, crate::AutoShareContract),
-    );
+    let client =
+        AutoShareContractClient::new(&env, &env.register_contract(None, crate::AutoShareContract));
     let creator = Address::generate(&env);
     client.initialize_admin(&Address::generate(&env));
 

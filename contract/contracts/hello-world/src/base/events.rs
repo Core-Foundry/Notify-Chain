@@ -1,4 +1,44 @@
-use soroban_sdk::{contractevent, contracttype, Address, BytesN, String, Vec};
+use soroban_sdk::{contractevent, contracttype, Address, BytesN, Env, String, Vec};
+
+// ============================================================================
+// Event schema versioning (issue #1122)
+// ============================================================================
+
+/// Schema version of every event this contract currently emits.
+///
+/// Consumers read this through the `get_event_schema_version` view and can
+/// identify the schema of any individual event from its name (topic[0]):
+///
+/// * An event name **without** a version suffix (e.g. `contract_paused`) is
+///   schema **v1**. Every event emitted today is v1, so existing listeners and
+///   indexers keep working byte-for-byte.
+/// * An event name **with** a `_v{N}` suffix (e.g. `notification_scheduled_v2`)
+///   is schema **vN**.
+///
+/// # Versioning rules
+///
+/// Additive, backward-compatible changes keep the current version:
+/// * adding a new event type;
+/// * adding a key to a map-format (`data_format = "map"`) event payload.
+///
+/// Breaking changes MUST ship as a new versioned event name and bump this
+/// constant:
+/// * adding, removing or reordering topics (consumers index topics by
+///   position from both the start and the end);
+/// * removing or renaming payload fields, or changing a field's type;
+/// * changing a single-value payload's type.
+///
+/// When a breaking version ships, the previous version is emitted alongside
+/// the new one for at least one release (dual emission) so consumers can
+/// migrate, and the deprecation is recorded in `docs/EVENT_SCHEMA_VERSIONING.md`.
+///
+/// This is distinct from the *notification payload* schema version managed by
+/// `set_schema_version` / `get_schema_version`, which versions stored
+/// notification payloads rather than event shapes.
+pub const EVENT_SCHEMA_VERSION: u32 = 1;
+
+/// Suffix separator used for versioned event names (`<name>_v<N>`).
+pub const EVENT_SCHEMA_VERSION_SUFFIX: &str = "_v";
 
 /// High-level notification category attached to every emitted event.
 ///
@@ -111,6 +151,34 @@ pub struct GroupActivated {
     #[topic]
     pub priority: NotificationPriority,
     pub id: BytesN<32>,
+}
+
+/// Emitted when a group administrator nominates a new administrator.
+#[contractevent]
+#[derive(Clone)]
+pub struct GroupAdminTransferInitiated {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub current_admin: Address,
+    pub pending_admin: Address,
+}
+
+/// Emitted when a nominated group administrator accepts the role.
+#[contractevent]
+#[derive(Clone)]
+pub struct GroupAdminTransferred {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub previous_admin: Address,
+    pub new_admin: Address,
 }
 
 // ============================================================================
@@ -332,6 +400,22 @@ pub struct NotificationExtended {
     pub new_expires_at: u64,
 }
 
+/// Emitted when a task creator extends the submission deadline for an active bounty task.
+#[contractevent]
+#[derive(Clone)]
+pub struct TaskDeadlineExtended {
+    #[topic]
+    pub notification_id: BytesN<32>,
+    #[topic]
+    pub creator: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub old_deadline: u64,
+    pub new_deadline: u64,
+}
+
 /// Emitted when a notification is acknowledged by an authorized user.
 #[contractevent(data_format = "single-value")]
 #[derive(Clone)]
@@ -360,6 +444,37 @@ pub struct SubscriptionCancelled {
     #[topic]
     pub priority: NotificationPriority,
     pub cancelled_at: u64,
+}
+
+/// Emitted when a subscriber temporarily pauses a subscription. Remaining
+/// prepaid usages are kept and cannot be consumed until it is resumed.
+#[contractevent(data_format = "single-value")]
+#[derive(Clone)]
+pub struct SubscriptionPaused {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub subscriber: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub paused_at: u64,
+}
+
+/// Emitted when a paused subscription is resumed.
+#[contractevent(data_format = "single-value")]
+#[derive(Clone)]
+pub struct SubscriptionResumed {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub subscriber: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub resumed_at: u64,
 }
 
 // ============================================================================
@@ -630,4 +745,395 @@ pub struct TemplateUpdated {
     pub priority: NotificationPriority,
     /// Unique identifier of the updated template.
     pub template_id: BytesN<32>,
+}
+
+// ============================================================================
+// Storage lifecycle / cleanup
+// ============================================================================
+
+/// Emitted when an authorized storage-cleanup call prunes expired records.
+///
+/// Only **ephemeral** records (expired scheduled notifications) are ever
+/// removed; historical/immutable records are never touched. `removed_count`
+/// reports how many active entries were pruned in the call.
+#[contractevent]
+#[derive(Clone)]
+pub struct RecordsCleanedUp {
+    /// Admin address that authorized the cleanup.
+    #[topic]
+    pub admin: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    /// Number of expired records pruned by this call.
+    pub removed_count: u32,
+}
+
+// ============================================================================
+// Network Configuration  (Issue #1196)
+// ============================================================================
+
+/// Emitted when the expected network identifier is locked in at
+/// initialization.
+///
+/// The locked-in value (SHA-256 of the network passphrase) is carried in the
+/// payload so off-chain integrations can compare it against their own
+/// deployment configuration.
+#[contractevent(data_format = "single-value")]
+#[derive(Clone)]
+pub struct NetworkConfigInitialized {
+    /// Admin address that authorized the network lock-in.
+    #[topic]
+    pub admin: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    /// The locked-in network identifier (SHA-256 of network passphrase).
+    pub network_id: BytesN<32>,
+}
+
+// ============================================================================
+// Storage Migration  (Issue #1197)
+// ============================================================================
+
+/// Emitted when the admin initiates a storage schema migration.
+///
+/// Off-chain consumers should pause indexing until `StorageMigrationCompleted`
+/// is received for the same `to_version` to avoid reading partially-migrated
+/// state.
+#[contractevent]
+#[derive(Clone)]
+pub struct StorageMigrationStarted {
+    /// Admin address that triggered the migration.
+    #[topic]
+    pub admin: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    /// Storage version the migration starts from.
+    pub from_version: u32,
+    /// Storage version the migration targets.
+    pub to_version: u32,
+}
+
+/// Emitted when a storage schema migration finishes successfully.
+#[contractevent]
+#[derive(Clone)]
+pub struct StorageMigrationCompleted {
+    /// Admin address that authorized the migration.
+    #[topic]
+    pub admin: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    /// Storage version the migration started from.
+    pub from_version: u32,
+    /// Storage version reached by the migration.
+    pub to_version: u32,
+    /// Ledger timestamp (seconds) when the migration completed.
+    pub migrated_at: u64,
+}
+
+    /// Storage version being migrated from.
+    pub from_version: u32,
+    /// Storage version being migrated to.
+    pub to_version: u32,
+}
+
+// ============================================================================
+// Operation correlation (issue #1194)
+// ============================================================================
+
+/// Published alongside an entity's lifecycle events. All state transitions for
+/// the same entity share the entity's unique 32-byte identifier as their
+/// `correlation_id`, while different entities can never share one by accident.
+///
+/// This is a separate event type: existing event consumers continue to see the
+/// original events unchanged. Consumers that need end-to-end tracing can group
+/// by `correlation_id` and read `operation` for the transition name.
+#[contractevent(data_format = "single-value")]
+#[derive(Clone)]
+pub struct OperationCorrelated {
+    /// Identifier shared by all events in one entity's operation chain.
+    #[topic]
+    pub correlation_id: BytesN<32>,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    /// Name of the lifecycle transition (e.g. `notification_scheduled`).
+    pub operation: String,
+}
+
+/// Derives the stable correlation identifier for an entity's event chain.
+pub fn correlation_id_for(entity_id: &BytesN<32>) -> BytesN<32> {
+    entity_id.clone()
+}
+
+/// Emits the correlation metadata for a lifecycle transition.
+pub fn publish_operation_correlation(
+    env: &Env,
+    entity_id: &BytesN<32>,
+    operation: &str,
+    category: NotificationCategory,
+    priority: NotificationPriority,
+) {
+    OperationCorrelated {
+        correlation_id: correlation_id_for(entity_id),
+        category,
+        priority,
+        operation: String::from_str(env, operation),
+    }
+    .publish(env);
+}
+
+// ============================================================================
+// Group Membership Invitations
+// ============================================================================
+
+/// Emitted when a group creator issues a membership invitation.
+///
+/// Off-chain consumers can key off `creator` for issuer-based filtering and
+/// read `invitation_id` / `group_id` / `invitee` / `expires_at` from the
+/// payload to track outstanding invitations and their expiry.
+#[contractevent]
+#[derive(Clone)]
+pub struct InvitationCreated {
+    #[topic]
+    pub creator: Address,
+// Network Configuration  (Issue #1196)
+// ============================================================================
+
+/// Emitted when the expected network identifier is explicitly locked in via
+/// `initialize_with_network`.
+#[contractevent]
+#[derive(Clone)]
+pub struct NetworkConfigInitialized {
+    #[topic]
+    pub admin: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub invitation_id: BytesN<32>,
+    pub group_id: BytesN<32>,
+    pub invitee: Address,
+    pub expires_at: u64,
+}
+
+/// Emitted when an invitee accepts a group membership invitation.
+///
+/// The invitation record is consumed on acceptance, so the on-chain member
+/// list is the durable source of truth for resulting membership.
+#[contractevent]
+#[derive(Clone)]
+pub struct InvitationAccepted {
+    #[topic]
+    pub invitee: Address,
+    /// The SHA-256 hash of the network passphrase that was locked in.
+    pub network_id: BytesN<32>,
+}
+
+// ============================================================================
+// Storage Migration completion  (Issue #1197)
+// ============================================================================
+
+/// Emitted when a storage schema migration completes successfully.
+#[contractevent]
+#[derive(Clone)]
+pub struct StorageMigrationCompleted {
+    #[topic]
+    pub admin: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub invitation_id: BytesN<32>,
+    pub group_id: BytesN<32>,
+}
+
+// ============================================================================
+// Submission Review Tracking
+// ============================================================================
+
+/// Emitted when a contributor creates a submission against a bounty task.
+#[contractevent]
+#[derive(Clone)]
+pub struct SubmissionCreated {
+    #[topic]
+    pub submitter: Address,
+    pub from_version: u32,
+    pub to_version: u32,
+    pub migrated_at: u64,
+}
+
+// ============================================================================
+// Task 1 — Contributor Deadline Extension Requests
+// ============================================================================
+
+/// Emitted when a contributor submits a deadline extension request for a task.
+///
+/// Off-chain consumers key on `task_id` to correlate requests with their tasks.
+/// The `requester` topic enables per-contributor filtering.
+#[contractevent]
+#[derive(Clone)]
+pub struct DeadlineExtensionRequested {
+    #[topic]
+    pub task_id: BytesN<32>,
+    #[topic]
+    pub requester: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub submission_id: BytesN<32>,
+    pub task_id: BytesN<32>,
+}
+
+/// Emitted whenever a submission's review status changes.
+///
+/// Contributors can track review progress by filtering on `submission_id` and
+/// reading `old_status` / `new_status` from the payload.
+#[contractevent]
+#[derive(Clone)]
+pub struct SubmissionReviewStatusChanged {
+    #[topic]
+    pub submission_id: BytesN<32>,
+    #[topic]
+    pub reviewer: Address,
+    /// The proposed new deadline timestamp (absolute ledger seconds).
+    pub proposed_deadline: u64,
+}
+
+/// Emitted when a task owner approves or rejects a pending extension request.
+///
+/// `approved` distinguishes the two outcomes so a single event type covers
+/// both decisions, keeping the topic schema stable.
+#[contractevent]
+#[derive(Clone)]
+pub struct DeadlineExtensionDecided {
+    #[topic]
+    pub task_id: BytesN<32>,
+    #[topic]
+    pub owner: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub task_id: BytesN<32>,
+    pub old_status: crate::base::types::ReviewStatus,
+    pub new_status: crate::base::types::ReviewStatus,
+}
+
+// ============================================================================
+// Task Metadata Updates
+// ============================================================================
+
+/// Emitted when a task owner saves a correction to task metadata.
+///
+/// Only descriptive metadata changes; immutable task properties (identifier,
+/// creator, priority, deadlines, lifecycle state) are never altered.
+#[contractevent]
+#[derive(Clone)]
+pub struct TaskMetadataUpdated {
+    #[topic]
+    pub task_id: BytesN<32>,
+    #[topic]
+    pub updater: Address,
+    /// The requester whose request was decided.
+    pub requester: Address,
+    /// `true` = approved and deadline updated; `false` = rejected.
+    pub approved: bool,
+    /// The new deadline when approved; unchanged current deadline when rejected.
+    pub deadline: u64,
+}
+
+// ============================================================================
+// Task 2 — Submission Revision History
+// ============================================================================
+
+/// Emitted when a contributor revises a submission before the owner reviews it.
+///
+/// `revision` is the counter value **after** the increment so consumers can
+/// detect missing revisions by looking for gaps.
+#[contractevent]
+#[derive(Clone)]
+pub struct SubmissionRevised {
+    #[topic]
+    pub submission_id: BytesN<32>,
+    #[topic]
+    pub submitter: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub updated_at: u64,
+}
+
+// ============================================================================
+// Group Membership Withdrawal
+// ============================================================================
+
+/// Emitted when a group member withdraws their own membership.
+///
+/// `remaining_member_count` reports the size of the member list after the
+/// withdrawal; the withdrawing member's payout share is redistributed across
+/// the remaining members so percentages continue to sum to 100.
+#[contractevent]
+#[derive(Clone)]
+pub struct GroupMemberWithdrawn {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub member: Address,
+    /// Revision counter after this revision (1-based).
+    pub revision: u32,
+}
+
+// ============================================================================
+// Task 3 — Member Role Updates
+// ============================================================================
+
+/// Emitted when a group admin changes another member's role.
+#[contractevent]
+#[derive(Clone)]
+pub struct MemberRoleUpdated {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub changed_by: Address,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    /// The member whose role was changed.
+    pub member: Address,
+    /// The new role assigned (0 = Member, 1 = Admin).
+    pub new_role: u32,
+}
+
+// ============================================================================
+// Task 4 — Task Category Assignment
+// ============================================================================
+
+/// Emitted when a task category is assigned to a TaskBounty record.
+///
+/// Emitted both on initial creation (if a category is supplied) and on
+/// explicit category updates via `set_task_category`.
+#[contractevent]
+#[derive(Clone)]
+pub struct TaskCategoryAssigned {
+    #[topic]
+    pub task_id: BytesN<32>,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub remaining_member_count: u32,
+    /// The slug identifying the assigned task category (e.g. `"bug_fix"`).
+    pub task_category_slug: String,
 }

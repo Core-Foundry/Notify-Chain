@@ -11,9 +11,17 @@ import { getJobMonitor } from './job-monitor';
 import { ProviderRegistry, getProviderRegistry } from './provider-registry';
 import { verifyPayloadIntegrity } from '../utils/payload-integrity';
 import { DeliveryReceiptRepository } from './delivery-receipt-repository';
+import { determineDeliveryOutcome } from '../types/delivery-receipt';
 import { DeliveryResult } from '../types/provider-capabilities';
 import { NotificationClaimLease, startClaimLease } from './notification-claim-lease';
 import { nextLocalOccurrence, readLocalSchedule } from './local-schedule';
+import { isWithinDeliveryWindow, nextDeliveryWindowOpening } from './delivery-window';
+import { TenantUsageService, resolveTenantIdFromMetadata } from './tenant-usage-service';
+import { getNotificationAnalyticsAggregator } from './notification-analytics';
+import {
+  getNotificationAnalyticsAggregator,
+  NotificationAnalyticsAggregator,
+} from './notification-analytics-aggregator';
 
 /**
  * Background scheduler that processes scheduled notifications
@@ -37,6 +45,10 @@ export class NotificationScheduler {
    */
   private providerRegistry: ProviderRegistry;
   private deliveryReceiptRepository?: DeliveryReceiptRepository;
+  private tenantUsageService?: TenantUsageService;
+  private analytics: ReturnType<typeof getNotificationAnalyticsAggregator>;
+  private readonly destinationDeliveryTimes = new Map<string, number[]>();
+  private readonly analytics: NotificationAnalyticsAggregator;
 
   constructor(
     repository: ScheduledNotificationRepository,
@@ -53,12 +65,51 @@ export class NotificationScheduler {
     this.processorId = config.processorId || uuidv4();
     this.batchValidator = batchValidator ?? new BatchValidationService();
     this.providerRegistry = providerRegistry ?? getProviderRegistry();
+    this.deliveryReceiptRepository = deliveryReceiptRepository;
     this.analytics = getNotificationAnalyticsAggregator();
   }
 
   /**
    * Start the scheduler
    */
+  setTenantUsageService(service: TenantUsageService | null): void {
+    this.tenantUsageService = service ?? undefined;
+  }
+
+  private async recordTenantDeliveryAttempt(
+    notification: ScheduledNotification,
+    deliveryResult: DeliveryResult,
+    requestId: string,
+  ): Promise<void> {
+    try {
+      if (!this.tenantUsageService || !notification.id) return;
+      let metadata: Record<string, unknown> | null = null;
+      try {
+        metadata = notification.metadata ? (JSON.parse(notification.metadata) as Record<string, unknown>) : null;
+      } catch {
+        metadata = null;
+      }
+      const tenantId = (notification as any).tenantId ?? resolveTenantIdFromMetadata(metadata);
+      if (!tenantId) return;
+      await this.tenantUsageService.recordDeliveryAttempt({
+        tenantId,
+        notificationId: notification.id,
+        notificationType: notification.notificationType,
+        metadata: {
+          requestId,
+          success: deliveryResult.success,
+          error: deliveryResult.errorMessage ?? null,
+        },
+      });
+    } catch (err) {
+      logger.warn('Failed to record tenant usage (delivery_attempt)', {
+        requestId,
+        notificationId: notification.id,
+        err,
+      });
+    }
+  }
+
   async start(): Promise<void> {
     if (this.isRunning) {
       logger.warn('Scheduler already running');
@@ -402,6 +453,43 @@ export class NotificationScheduler {
         });
       }
 
+      // Respect the recipient's quiet hours / delivery window. Events received
+      // during restricted periods are never discarded: the record is kept and
+      // re-scheduled for the next window opening, at which point delivery
+      // resumes through the normal poll cycle.
+      const windowCheck = isWithinDeliveryWindow(notification, this.clock());
+      if (!windowCheck.allowed) {
+        const nextOpening = nextDeliveryWindowOpening(notification, this.clock());
+        logger.info('Notification deferred until delivery window opens', {
+          requestId,
+          id: notification.id,
+          reason: windowCheck.reason,
+          nextOpening,
+        });
+        await this.repository.markAsFailedOrRetry(
+          notification.id!,
+          new Error(`Deferred until delivery window opens: ${windowCheck.reason}`),
+          notification.retryCount,
+          notification.maxRetries,
+          nextOpening,
+        );
+        await this.repository.logExecution({
+          scheduledNotificationId: notification.id!,
+          executionAttempt,
+          executionTime: new Date(),
+          status: 'RETRY',
+          errorMessage: `Deferred until delivery window opens: ${windowCheck.reason}`,
+          durationMs: Date.now() - startTime,
+        });
+        if (jobId) {
+          jobMonitor.completeJob(jobId, {
+            notificationId: notification.id,
+            deferredUntil: nextOpening.toISOString(),
+          });
+        }
+        return;
+      }
+
       // Verify payload integrity before executing
       const secret = process.env.PAYLOAD_INTEGRITY_SECRET;
       if (secret) {
@@ -433,8 +521,13 @@ export class NotificationScheduler {
         }
       }
 
+      if (!(await this.isDestinationThroughputAvailable(notification, requestId, jobId))) {
+        return;
+      }
+
       // Execute notification based on type
       const deliveryResult = await this.executeNotification(notification, requestId);
+      await this.recordTenantDeliveryAttempt(notification, deliveryResult, requestId);
       await this.recordDeliveryReceipt(notification, executionAttempt, deliveryResult);
       receiptRecorded = true;
       const success = deliveryResult.success;
@@ -550,6 +643,58 @@ export class NotificationScheduler {
         durationMs,
       });
     }
+  }
+
+  private async isDestinationThroughputAvailable(
+    notification: ScheduledNotification,
+    requestId: string,
+    jobId?: string,
+  ): Promise<boolean> {
+    const config = await this.repository.getDestinationThroughputConfig(notification.id!);
+    if (!config) return true;
+
+    const now = this.clock().getTime();
+    const recent = (this.destinationDeliveryTimes.get(config.destinationId) ?? []).filter(
+      (timestamp) => now - timestamp < config.deliveryIntervalMs,
+    );
+
+    if (recent.length >= config.deliveryLimit) {
+      const resumeAt = new Date(recent[0] + config.deliveryIntervalMs);
+      const reason = `Destination throughput limit reached (${config.deliveryLimit} deliveries per ${config.deliveryIntervalMs}ms)`;
+      const deferred = await this.repository.deferForThroughput(
+        notification.id!,
+        resumeAt,
+        reason,
+        requestId,
+      );
+      if (deferred) {
+        await this.repository.logExecution({
+          scheduledNotificationId: notification.id!,
+          executionAttempt: notification.retryCount + 1,
+          executionTime: new Date(),
+          status: 'RETRY',
+          errorMessage: reason,
+          durationMs: 0,
+        });
+        if (jobId) {
+          getJobMonitor().completeJob(jobId, {
+            notificationId: notification.id,
+            deferredUntil: resumeAt.toISOString(),
+          });
+        }
+        logger.info('Notification queued by destination throughput limit', {
+          requestId,
+          id: notification.id,
+          destinationId: config.destinationId,
+          resumeAt,
+        });
+      }
+      return false;
+    }
+
+    recent.push(now);
+    this.destinationDeliveryTimes.set(config.destinationId, recent);
+    return true;
   }
 
   private isInterventionReleased(notification: ScheduledNotification): boolean {
@@ -754,19 +899,47 @@ export class NotificationScheduler {
     result: DeliveryResult,
   ): Promise<void> {
     if (!this.deliveryReceiptRepository || notification.id == null) return;
+
+    let eventId = notification.eventId ?? null;
+    let contractAddress = notification.contractAddress ?? null;
+
+    if (!eventId || !contractAddress) {
+      try {
+        const parsed = JSON.parse(notification.payload);
+        if (!eventId && parsed.event?.id) {
+          eventId = String(parsed.event.id);
+        }
+        if (!contractAddress && parsed.contractConfig?.address) {
+          contractAddress = String(parsed.contractConfig.address);
+        }
+      } catch {
+        // Ignored
+      }
+    }
+
+    const outcome = determineDeliveryOutcome({
+      success: result.success,
+      statusCode: result.statusCode,
+      errorCode: result.errorCode,
+      errorMessage: result.errorMessage,
+    });
+
+    const now = new Date();
     await this.deliveryReceiptRepository.create({
       notificationId: notification.id,
+      eventId,
+      contractAddress,
       channel: notification.notificationType,
-      status: result.success
-        ? 'delivered'
-        : result.statusCode && result.statusCode >= 400 && result.statusCode < 500
-          ? 'rejected'
-          : 'failed',
+      status: outcome === 'ACCEPTED' ? 'delivered' : outcome === 'REJECTED' ? 'rejected' : 'failed',
+      outcome,
+      providerStatus: result.statusCode ?? null,
       attemptCount,
+      attemptTimestamp: now,
+      deliveredAt: outcome === 'ACCEPTED' ? now : null,
       providerMessageId: result.providerMessageId ?? null,
       providerResponse: result.providerResponse ?? null,
       errorCode: result.errorCode ?? null,
-      errorMessage: result.success ? null : (result.errorMessage ?? 'Provider delivery failed'),
+      errorMessage: outcome === 'ACCEPTED' ? null : (result.errorMessage ?? 'Provider delivery failed'),
     });
   }
 }

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { EventComparisonView } from '../components/EventComparisonView';
 import { EventFiltersBar } from '../components/EventFiltersBar';
 import { EventListPanel } from '../components/EventListPanel';
 import { EventsListSkeleton } from '../components/EventsListSkeleton';
@@ -6,7 +7,7 @@ import { WalletConnectButton } from '../components/WalletConnectButton';
 import { getEventsApiBaseUrl } from '../config/eventsApiUrl';
 import { useEventLoadingState } from '../hooks/useEventSelectors';
 import { useEventStore } from '../store/eventStore';
-import { fetchEvents, isListenerApiTimeoutError } from '../services/eventsApi';
+import { fetchEvents } from '../services/eventsApi';
 import { generateMockEvents } from '../utils/eventData';
 import { restoreWalletSession } from '../services/wallet';
 
@@ -98,6 +99,8 @@ export function EventsPage() {
       </header>
 
       <EventFiltersBar />
+
+      <EventComparisonView />
 
       <div aria-live="assertive" role="alert">
         {error && <p className="events-page__status events-page__status--warning">{error}</p>}

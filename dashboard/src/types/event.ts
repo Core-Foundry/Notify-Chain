@@ -89,10 +89,22 @@ export interface EventFilters {
   search: string;
   contractAddress: string;
   eventType: string;
+  /**
+   * Event category filter (#1278): presentation category such as
+   * "Notification", "Group", "Admin", "Financial" or "System".
+   * "all" disables the filter.
+   */
+  category: string;
   status: NotificationReadFilter;
   dateFrom: string; // ISO date string "YYYY-MM-DD" or ""
   dateTo: string; // ISO date string "YYYY-MM-DD" or ""
   txHash?: string;
   /** Active sort order for the notification list (#495). Defaults to "newest". */
   sortBy?: NotificationSortOption;
+  /**
+   * Selected event topics to filter by (#1155). An event matches when its
+   * `topic` array contains at least one of these values. Empty means no
+   * topic filtering is applied.
+   */
+  topics?: string[];
 }

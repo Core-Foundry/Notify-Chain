@@ -14,10 +14,12 @@ import { KeyboardShortcutsHelp } from '../components/KeyboardShortcutsHelp';
 function ShortcutTestHarness({
   onTabChange,
   onToggleTheme,
+  onOpenCommandPalette,
   onRefresh,
 }: {
   onTabChange: (tab: string) => void;
   onToggleTheme: () => void;
+  onOpenCommandPalette?: () => void;
   onRefresh?: () => void;
 }) {
   const [helpOpen, setHelpOpen] = useState(false);
@@ -26,6 +28,7 @@ function ShortcutTestHarness({
     activeTab: 'explorer',
     onTabChange,
     onToggleTheme,
+    onOpenCommandPalette,
     onRefresh,
     helpOpen,
     onToggleHelp: () => setHelpOpen((prev) => !prev),
@@ -43,9 +46,7 @@ function ShortcutTestHarness({
 describe('useKeyboardShortcuts (#505)', () => {
   it('switches tab when number key 1-9 is pressed', () => {
     const onTabChange = jest.fn();
-    render(
-      <ShortcutTestHarness onTabChange={onTabChange} onToggleTheme={jest.fn()} />,
-    );
+    render(<ShortcutTestHarness onTabChange={onTabChange} onToggleTheme={jest.fn()} />);
 
     fireEvent.keyDown(document, { key: '1' });
     expect(onTabChange).toHaveBeenCalledWith('explorer');
@@ -59,9 +60,7 @@ describe('useKeyboardShortcuts (#505)', () => {
 
   it('toggles theme when T is pressed', () => {
     const onToggleTheme = jest.fn();
-    render(
-      <ShortcutTestHarness onTabChange={jest.fn()} onToggleTheme={onToggleTheme} />,
-    );
+    render(<ShortcutTestHarness onTabChange={jest.fn()} onToggleTheme={onToggleTheme} />);
 
     fireEvent.keyDown(document, { key: 't' });
     expect(onToggleTheme).toHaveBeenCalledTimes(1);
@@ -101,9 +100,7 @@ describe('useKeyboardShortcuts (#505)', () => {
 
   it('does not trigger shortcuts when modifier keys are held', () => {
     const onTabChange = jest.fn();
-    render(
-      <ShortcutTestHarness onTabChange={onTabChange} onToggleTheme={jest.fn()} />,
-    );
+    render(<ShortcutTestHarness onTabChange={onTabChange} onToggleTheme={jest.fn()} />);
 
     fireEvent.keyDown(document, { key: '1', ctrlKey: true });
     expect(onTabChange).not.toHaveBeenCalled();
@@ -113,6 +110,27 @@ describe('useKeyboardShortcuts (#505)', () => {
 
     fireEvent.keyDown(document, { key: '1', metaKey: true });
     expect(onTabChange).not.toHaveBeenCalled();
+  });
+
+  it('opens the command palette with Ctrl+K and Cmd+K, including from an input', () => {
+    const onOpenCommandPalette = jest.fn();
+    const { getByTestId } = render(
+      <div>
+        <ShortcutTestHarness
+          onTabChange={jest.fn()}
+          onToggleTheme={jest.fn()}
+          onOpenCommandPalette={onOpenCommandPalette}
+        />
+        <input data-testid="search-input" />
+      </div>,
+    );
+
+    const input = getByTestId('search-input');
+    input.focus();
+    fireEvent.keyDown(input, { key: 'k', ctrlKey: true });
+    fireEvent.keyDown(document, { key: 'k', metaKey: true });
+
+    expect(onOpenCommandPalette).toHaveBeenCalledTimes(2);
   });
 
   it('does not trigger shortcuts when help overlay is open', () => {
@@ -146,9 +164,7 @@ describe('useKeyboardShortcuts (#505)', () => {
 
   it('does nothing for number keys beyond NAV_ITEMS length', () => {
     const onTabChange = jest.fn();
-    render(
-      <ShortcutTestHarness onTabChange={onTabChange} onToggleTheme={jest.fn()} />,
-    );
+    render(<ShortcutTestHarness onTabChange={onTabChange} onToggleTheme={jest.fn()} />);
 
     // Key 0 should not trigger tab change
     fireEvent.keyDown(document, { key: '0' });
@@ -160,25 +176,19 @@ describe('useKeyboardShortcuts (#505)', () => {
 
 describe('KeyboardShortcutsHelp component (#505)', () => {
   it('renders nothing when closed', () => {
-    const { container } = render(
-      <KeyboardShortcutsHelp isOpen={false} onClose={jest.fn()} />,
-    );
+    const { container } = render(<KeyboardShortcutsHelp isOpen={false} onClose={jest.fn()} />);
     expect(container).toBeEmptyDOMElement();
   });
 
   it('renders the help dialog when open', () => {
-    const { getByLabelText } = render(
-      <KeyboardShortcutsHelp isOpen={true} onClose={jest.fn()} />,
-    );
+    const { getByLabelText } = render(<KeyboardShortcutsHelp isOpen={true} onClose={jest.fn()} />);
     const dialog = getByLabelText('Keyboard shortcuts');
     expect(dialog).toHaveAttribute('role', 'dialog');
     expect(dialog).toHaveAttribute('aria-modal', 'true');
   });
 
   it('displays all shortcut keys', () => {
-    const { getByText } = render(
-      <KeyboardShortcutsHelp isOpen={true} onClose={jest.fn()} />,
-    );
+    const { getByText } = render(<KeyboardShortcutsHelp isOpen={true} onClose={jest.fn()} />);
 
     expect(getByText('Event Explorer')).toBeInTheDocument();
     expect(getByText('Toggle theme (dark/light)')).toBeInTheDocument();
@@ -188,18 +198,14 @@ describe('KeyboardShortcutsHelp component (#505)', () => {
 
   it('calls onClose when close button is clicked', () => {
     const onClose = jest.fn();
-    const { getByLabelText } = render(
-      <KeyboardShortcutsHelp isOpen={true} onClose={onClose} />,
-    );
+    const { getByLabelText } = render(<KeyboardShortcutsHelp isOpen={true} onClose={onClose} />);
 
     fireEvent.click(getByLabelText('Close keyboard shortcuts'));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('has accessible structure', async () => {
-    const { container } = render(
-      <KeyboardShortcutsHelp isOpen={true} onClose={jest.fn()} />,
-    );
+    const { container } = render(<KeyboardShortcutsHelp isOpen={true} onClose={jest.fn()} />);
     const { axe, toHaveNoViolations } = await import('jest-axe');
     expect.extend(toHaveNoViolations);
     const results = await axe(container);

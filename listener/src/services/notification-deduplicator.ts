@@ -4,16 +4,94 @@ import crypto from 'crypto';
 const DEFAULT_MAX_SIZE = 10000;
 const DEFAULT_WINDOW_MS = 60000;
 
+export const DEDUPLICATION_SCOPES = [
+  'default',
+  'event',
+  'contract-event',
+  'network-event',
+  'network-contract-event',
+] as const;
+
+export type DeduplicationScope = (typeof DEDUPLICATION_SCOPES)[number];
+
+export interface EventIdentity {
+  eventId: string;
+  contractAddress: string;
+  network?: string;
+}
+
+const SCOPE_ATTRIBUTES: Record<
+  Exclude<DeduplicationScope, 'default'>,
+  readonly (keyof EventIdentity)[]
+> = {
+  event: ['eventId'],
+  'contract-event': ['contractAddress', 'eventId'],
+  'network-event': ['network', 'eventId'],
+  'network-contract-event': ['network', 'contractAddress', 'eventId'],
+};
+
 /**
  * Generates a deterministic fingerprint for a notification event.
- * Uses SHA256 hash for collision resistance and includes:
+ * Uses SHA-256 for collision resistance. The default scope preserves the
+ * historic identity: contractAddress:eventId, with network prepended when set.
+ * Other scopes select explicit supported identity attributes.
+ *
+ * Supported scopes:
+ * - `default`: contract + event, and network when supplied (legacy behavior)
+ * - `event`: event ID only
+ * - `contract-event`: contract address + event ID
+ * - `network-event`: network + event ID
+ * - `network-contract-event`: network + contract address + event ID
+ *
+ * The network scopes require a non-empty network value.
+ *
+ * The default identity includes:
+ * - Network (#1168: prevents the same contract/event id on two networks
+ *   from colliding on the same fingerprint)
  * - Contract address (identifies source contract)
  * - Event ID (unique event identifier)
  *
+ * `network` is optional so in-memory, single-network callers (e.g. the
+ * Discord notification deduplicator) are unaffected; persisted,
+ * multi-network-aware storage (`EventDeduplicationService`) always supplies it.
+ *
  * This fingerprint serves as the primary deduplication key.
  */
-export function generateFingerprint(eventId: string, contractAddress: string): string {
-  const raw = `${contractAddress}:${eventId}`;
+export function generateFingerprint(
+  eventId: string,
+  contractAddress: string,
+  network = '',
+  scope: DeduplicationScope = 'default',
+): string {
+  if (!DEDUPLICATION_SCOPES.includes(scope)) {
+    throw new TypeError(`Unsupported deduplication scope: ${scope}`);
+  }
+
+  if (scope === 'default') {
+    // Keep the existing hash input exactly so persisted fingerprints continue
+    // to match when callers use the default scope.
+    const raw = network
+      ? `${network}:${contractAddress}:${eventId}`
+      : `${contractAddress}:${eventId}`;
+    return crypto.createHash('sha256').update(raw).digest('hex');
+  }
+
+  const identity: EventIdentity = { eventId, contractAddress, network };
+  const attributes = SCOPE_ATTRIBUTES[scope];
+  const missingAttribute = attributes.find((attribute) => {
+    const value = identity[attribute];
+    return typeof value !== 'string' || value.length === 0;
+  });
+  if (missingAttribute) {
+    throw new TypeError(`Deduplication scope "${scope}" requires a non-empty ${missingAttribute}`);
+  }
+
+  const raw =
+    scope === 'contract-event'
+      ? `${contractAddress}:${eventId}`
+      : scope === 'network-contract-event'
+        ? `${network}:${contractAddress}:${eventId}`
+        : JSON.stringify(attributes.map((attribute) => identity[attribute]));
   return crypto.createHash('sha256').update(raw).digest('hex');
 }
 

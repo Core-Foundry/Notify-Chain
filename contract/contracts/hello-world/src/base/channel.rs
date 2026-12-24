@@ -59,9 +59,11 @@ pub enum ChannelDataKey {
 }
 
 /// Maximum channels allowed in a single `batch_subscribe` call.
-pub const MAX_BATCH_SUBSCRIBE: u32 = 50;
+/// Sourced from the shared limits in [`crate::base::constants`].
+pub const MAX_BATCH_SUBSCRIBE: u32 = crate::base::constants::MAX_BATCH_SUBSCRIBE;
 /// Maximum length for a channel name.
-pub const MAX_CHANNEL_NAME_LENGTH: u32 = 100;
+/// Sourced from the shared limits in [`crate::base::constants`].
+pub const MAX_CHANNEL_NAME_LENGTH: u32 = crate::base::constants::MAX_CHANNEL_NAME_LEN;
 
 // ============================================================================
 // Storage helpers
@@ -82,7 +84,10 @@ pub fn save_channel(env: &Env, channel: &NotificationChannel) {
 pub fn is_subscribed(env: &Env, channel_id: &BytesN<32>, subscriber: &Address) -> bool {
     env.storage()
         .persistent()
-        .get(&ChannelDataKey::Subscription(channel_id.clone(), subscriber.clone()))
+        .get(&ChannelDataKey::Subscription(
+            channel_id.clone(),
+            subscriber.clone(),
+        ))
         .unwrap_or(false)
 }
 
@@ -103,17 +108,19 @@ pub fn load_subscribers(env: &Env, channel_id: &BytesN<32>) -> Vec<Address> {
 }
 
 pub fn save_subscribers(env: &Env, channel_id: &BytesN<32>, subscribers: &Vec<Address>) {
-    env.storage()
-        .persistent()
-        .set(
-            &ChannelDataKey::ChannelSubscribers(channel_id.clone()),
-            subscribers,
-        );
+    env.storage().persistent().set(
+        &ChannelDataKey::ChannelSubscribers(channel_id.clone()),
+        subscribers,
+    );
 }
 
 pub fn push_all_channel_id(env: &Env, id: &BytesN<32>) {
     let key = ChannelDataKey::AllChannels;
-    let mut all: Vec<BytesN<32>> = env.storage().persistent().get(&key).unwrap_or(Vec::new(env));
+    let mut all: Vec<BytesN<32>> = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(Vec::new(env));
     all.push_back(id.clone());
     env.storage().persistent().set(&key, &all);
 }

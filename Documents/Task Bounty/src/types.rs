@@ -1,4 +1,6 @@
-use soroban_sdk::{contracttype, Address, BytesN, String};
+
+use soroban_sdk::{contracterror, contracttype, Address, BytesN, String, Vec};
+
 
 /// Task status enum
 #[contracttype]
@@ -9,6 +11,7 @@ pub enum TaskStatus {
     Completed,  // Task completed and paid
     Cancelled,  // Task cancelled by poster
     Disputed,   // Task is under dispute
+    Escalated,  // Dispute escalated past resolution deadline
 }
 
 /// Submission status enum
@@ -18,6 +21,41 @@ pub enum SubmissionStatus {
     Pending,  // Awaiting review
     Approved, // Approved and paid
     Rejected, // Rejected by task poster
+}
+
+/// Dispute status enum
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DisputeStatus {
+    Open,      // Dispute is open, awaiting resolution
+    Resolved,  // Dispute was resolved by the authorized resolver
+    Escalated, // Resolution deadline passed without resolution
+}
+
+/// Supported classifications for a dispute resolution.
+///
+/// These classifications describe which party the decision favors; they do
+/// not themselves release payment or change submission status.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DisputeOutcome {
+    ContributorPrevails,
+    TaskPosterPrevails,
+    NoChange,
+}
+
+/// Structured reference to evidence associated with a dispute.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputeEvidenceReference {
+    /// Dispute associated with this reference.
+    pub dispute_id: u64,
+    /// Participant who registered the reference.
+    pub submitted_by: Address,
+    /// External URI or content address for the evidence.
+    pub reference: String,
+    /// Ledger timestamp when the reference was registered.
+    pub submitted_at: u64,
 }
 
 /// Task structure
@@ -34,10 +72,6 @@ pub enum SubmissionStatus {
 /// 5. Timestamps — `deadline`, `created_at` (u64 each, 8 bytes)
 /// 6. Counters   — `max_submissions`, `submission_count` (u32 each, 4 bytes)
 /// 7. Status     — `status` (enum)
-///
-/// Grouping the two u64 timestamps together and the two u32 counters together
-/// avoids fragmentation in the XDR representation and makes the struct layout
-/// easier to reason about for future contributors.
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct Task {
@@ -49,9 +83,9 @@ pub struct Task {
     pub title: String,
     /// Full task description (requirements, acceptance criteria, etc.).
     pub description: String,
-    pub token: Address, // Token address for reward
-    pub reward: i128,   // Reward amount
-    pub deadline: u64,  // Unix timestamp
+    pub token: Address,  // Token address for reward
+    pub reward: i128,    // Reward amount
+    pub deadline: u64,   // Unix timestamp
     pub max_submissions: u32,
     /// Number of submissions received so far.
     pub submission_count: u32,
@@ -65,8 +99,6 @@ pub struct Task {
 /// # Field ordering
 ///
 /// Identity → ownership → content (variable-length) → status → timestamp.
-/// The single timestamp is placed last so all fixed-width fields are packed
-/// together before the heap-allocated `String` fields.
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct Submission {
@@ -76,19 +108,35 @@ pub struct Submission {
     pub task_id: u64,
     /// Address of the contributor who submitted the work.
     pub contributor: Address,
-    pub work_url: String, // IPFS, Arweave, GitHub, etc.
+    pub work_url: String,    // IPFS, Arweave, GitHub, etc.
     pub description: String,
-    pub submitted_at: u64, // Unix timestamp
+    pub submitted_at: u64,   // Unix timestamp
     pub status: SubmissionStatus,
-    /// Unix timestamp (seconds) at which the submission was made.
-    pub submitted_at: u64,
+}
+
+/// Record confirming that the task poster received a submission for review.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubmissionAcknowledgement {
+    pub task_id: u64,
+    pub submission_id: u64,
+    pub acknowledged_by: Address,
+    pub acknowledged_at: u64,
+/// Reward share for one recipient when approving a submission.
+///
+/// `percentage_bps` uses basis points: 10_000 represents 100%.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RewardAllocation {
+    pub recipient: Address,
+    pub percentage_bps: u32,
 }
 
 /// Dispute structure
 ///
 /// # Field ordering
 ///
-/// Identity / foreign keys → ownership → content → timestamp.
+/// Identity / foreign keys → ownership → timestamps → status → content.
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct Dispute {
@@ -100,10 +148,15 @@ pub struct Dispute {
     pub submission_id: u64,
     /// Address of the party that raised the dispute.
     pub raiser: Address,
-    /// Human-readable explanation of the dispute.
-    pub reason: String,
     /// Unix timestamp (seconds) at which the dispute was created.
     pub created_at: u64,
+    /// Unix timestamp (seconds) by which the dispute must be resolved before
+    /// it becomes eligible for escalation.
+    pub resolution_deadline: u64,
+    /// Current lifecycle state of the dispute.
+    pub status: DisputeStatus,
+    /// Human-readable explanation of the dispute.
+    pub reason: String,
 }
 
 /// API credential record scoped to an organization.
@@ -132,8 +185,27 @@ pub struct ApiCredentialRotation {
     pub rotated_at: u64,
 }
 
-/// Error codes
+/// Immutable metadata describing the deployed contract.
+///
+/// Returned by `get_metadata()` and its component helpers. All fields are
+/// compile-time constants embedded in the WASM; none are read from storage.
 #[contracttype]
+#[derive(Clone, Debug)]
+pub struct ContractMetadata {
+    /// Semantic version of this contract implementation, e.g. `"1.0.0"`.
+    pub version: String,
+    /// Human-readable contract name.
+    pub name: String,
+    /// Short description of the contract's purpose.
+    pub description: String,
+    /// List of event schema version strings supported by this deployment,
+    /// e.g. `["task/v1", "submission/v1"]`. External indexers can use this
+    /// to select the correct decoder without inspecting contract code.
+    pub event_versions: Vec<String>,
+}
+
+/// Error codes
+#[contracterror]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum Error {
@@ -156,4 +228,26 @@ pub enum Error {
     InvalidApiKeyRotation = 17,
     ApiKeyRevoked = 18,
     UnauthorizedApiKeyAction = 19,
+
+    DisputeNotFound = 20,
+    DisputeAlreadyResolved = 21,
+    DisputeNotExpired = 22,
+    DisputeAlreadyEscalated = 23,
+    InvalidResolutionPeriod = 24,
+    NoPendingTransfer = 25,
+    TransferAlreadyPending = 26,
+    SubmissionAlreadyAcknowledged = 27,
+    InvalidDisputeStatus = 28,
+    InvalidEvidenceReference = 29,
+    /// Reviewer list empty, too long or duplicated, or threshold outside 1..=reviewers (#1233).
+    InvalidReviewerConfig = 27,
+    /// Caller is not in the task's reviewer set (#1233).
+    NotReviewer = 28,
+    /// This reviewer already recorded a decision on the submission (#1233).
+    AlreadyReviewed = 29,
+    /// The task requires reviewer approval; the poster cannot approve alone (#1233).
+    ReviewRequired = 30,
+    /// Review period outside [MIN_REVIEW_PERIOD, MAX_REVIEW_PERIOD].
+    InvalidReviewPeriod = 27,
+
 }

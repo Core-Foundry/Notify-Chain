@@ -248,7 +248,7 @@ curl http://localhost:8787/api/templates
 { "error": "Notification payload of 98304 bytes exceeds the 65536-byte limit. Reduce the payload size and retry." }
 ```
 
-**Cause:** The notification payload exceeded the maximum size — **64 KB (65,536 bytes)** by default.
+**Cause:** The notification payload exceeded the maximum size — **64 KB (65,536 bytes)** by default. Requests whose whole HTTP body exceeds the request-size limit also return 413 with `code: "PAYLOAD_TOO_LARGE"` (plus `maxBytes` and `observedBytes`). The default body limit is 1 MiB; bulk endpoints have larger ceilings: `POST /api/notifications/import` accepts 5 MiB and `POST /api/notifications/validate-batch` accepts 2 MiB. A configured `API_MAX_BODY_BYTES` applies to every other endpoint.
 
 **Resolution:**
 - Move large content out of the payload and reference it by URL.
@@ -427,6 +427,17 @@ npm run validate:batch
 | 503 | `Analytics aggregator unavailable` | `/api/analytics` | Enable the aggregator |
 
 ---
+
+## Recommended Client Handling
+
+| Class | Statuses | Client behaviour |
+|-------|----------|------------------|
+| Client error, not retryable | 400, 401, 404, 409, 413, 415 | Do not retry unchanged. Fix the request (validate fields, credentials, size, `Content-Type`); surface the `error` message to the user or log it. For 409, treat as "already exists" (idempotent success where appropriate). |
+| Rate limited | 429 | Wait for `Retry-After` seconds (fall back to exponential backoff with jitter), then retry. Use `X-RateLimit-Remaining` to throttle proactively. |
+| Server / availability | 500, 503 | Retry idempotent requests with exponential backoff (e.g. 1s, 2s, 4s… capped, max ~5 attempts). A 503 "not enabled/configured" error is a configuration issue and will not clear by retrying. |
+| Network / timeout | no response | Retry with backoff; for non-idempotent `POST`s, check state first to avoid duplicates. |
+
+Always log `X-Request-Id` / `X-Correlation-Id` with failures and include them when reporting a problem. Parse the JSON body defensively: expect `{ "error": string }` but tolerate non-JSON bodies from proxies (e.g. 502/504 from a gateway).
 
 ## Reporting an Undocumented Error
 

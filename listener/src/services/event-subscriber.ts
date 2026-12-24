@@ -17,11 +17,41 @@ import { EventProcessingQueue } from './event-processing-queue';
 import { NotificationExpirationService } from './notification-expiration';
 import { pollingMetrics } from './polling-metrics';
 import { RpcRateLimiter } from './rpc-rate-limiter';
+import {
+  detectRpcThrottle,
+  rpcThrottleController,
+} from './rpc-throttle-controller';
 import { normalizeSorobanEvent } from './event-normalization';
+import {
+  createEventProcessingProvenance,
+  provenanceDiagnostic,
+  validateEventProvenance,
+  type ProcessingStage,
+} from './event-provenance';
 import { provenanceDiagnostic, validateEventProvenance } from './event-provenance';
+import { eventSourceMetadataFromProvenance } from './event-source-metadata';
+import { eventTransformationProfiles } from './event-transformation-profiles';
 import { EventQuarantineController } from './event-quarantine';
 import { StellarRpcManager } from './stellar-rpc-manager';
+import {
+  TransactionMetadataResolver,
+  TransactionMetadataSource,
+  extractTransactionContext,
+} from './transaction-metadata-resolver';
 import { safeLedgerRangeValidation } from '../utils/ledger-range-validator';
+import { eventLatencyStore, StageTimer, type EventLatencyRecord } from './event-latency-tracker';
+import { isSupportedEventSchemaVersion } from '../utils/event-schema-version';
+
+type RpcEvent = StellarSDK.rpc.Api.EventResponse;
+
+/** Optional collaborators for {@link EventSubscriber}; primarily used in tests. */
+export interface EventSubscriberOptions {
+  /**
+   * Resolver used to enrich processed events with blockchain transaction
+   * metadata. Defaults to an RPC-backed resolver.
+   */
+  transactionMetadataResolver?: TransactionMetadataResolver;
+}
 
 export class EventSubscriber {
   private config: Config;
@@ -38,8 +68,23 @@ export class EventSubscriber {
   private rpcRateLimiter: RpcRateLimiter | null = null;
   private backfillStartLedger: number | null = null;
   private readonly quarantine = new EventQuarantineController();
+  /**
+   * Stage timings measured before `processEvent` runs (batch retrieval and
+   * pre-filter validation), keyed by the RPC event object so they survive
+   * the hop through the processing queue (issue #1120). WeakMap entries are
+   * released with the event, so missing timings are simply reported absent.
+   */
+  private readonly preProcessTimings = new WeakMap<
+    object,
+    { retrievalMs?: number; validationMs?: number }
+  >();
+  private readonly transactionMetadataResolver: TransactionMetadataResolver;
 
-  constructor(config: Config, deduplicationService?: EventDeduplicationService) {
+  constructor(
+    config: Config,
+    deduplicationService?: EventDeduplicationService,
+    options: EventSubscriberOptions = {},
+  ) {
     this.config = config;
     this.rpcManager = new StellarRpcManager({
       primaryUrl: config.stellarRpcUrl,
@@ -48,12 +93,32 @@ export class EventSubscriber {
       cooldownMs: config.rpcFallback?.cooldownMs,
       requestTimeoutMs: config.rpcFallback?.requestTimeoutMs,
       maxRetries: config.rpcFallback?.maxRetries,
+      failbackToPrimary: config.rpcFallback?.failbackToPrimary,
     });
     this.deduplicationService = deduplicationService ?? null;
 
     // Initialize RPC rate limiter if configured
     if (config.rpcRateLimit) {
       this.rpcRateLimiter = new RpcRateLimiter(config.rpcRateLimit);
+
+      // Adaptive provider-throttle handling (#1255): reactive counterpart to
+      // the proactive token bucket above. The shared singleton is configured
+      // here (the subscriber owns polling configuration) and read by the
+      // indexing-health endpoint.
+      rpcThrottleController.configure({
+        enabled: config.rpcRateLimit.adaptivePolling !== false,
+        basePollIntervalMs: config.pollIntervalMs,
+        maxPollIntervalMs: config.rpcRateLimit.maxPollIntervalMs,
+        maxRetryAfterMs: config.rpcRateLimit.maxRetryAfterMs,
+        backoff: config.rpcRateLimit.backoff,
+      });
+      rpcThrottleController.reset();
+    } else {
+      // Still honour adaptive throttling defaults when only the rate-limit
+      // config block is absent; the base interval must track configuration.
+      rpcThrottleController.configure({
+        basePollIntervalMs: config.pollIntervalMs,
+      });
     }
 
     // Initialize expiration service if configured
@@ -75,6 +140,25 @@ export class EventSubscriber {
         { ...config.eventQueue, retryPolicy: config.retryPolicy },
       );
     }
+
+    this.transactionMetadataResolver =
+      options.transactionMetadataResolver ??
+      new TransactionMetadataResolver({ source: this.createDefaultMetadataSource() });
+  }
+
+  /**
+   * Best-effort RPC-backed source for the transaction context that is not
+   * carried on the event response. Failures are handled by the resolver and
+   * never prevent the event from being processed.
+   */
+  private createDefaultMetadataSource(): TransactionMetadataSource {
+    return {
+      fetchTransactionContext: async (txHash: string) => {
+        const server = this.rpcManager.getActiveServer();
+        const response = await server.getTransaction(txHash);
+        return extractTransactionContext(response);
+      },
+    };
   }
 
   async start(): Promise<void> {
@@ -149,22 +233,40 @@ export class EventSubscriber {
       const pollStart = Date.now();
 
       try {
+        // Provider throttle pause (#1255): waits out any Retry-After or
+        // exponential backoff recorded after a previous rate-limit response
+        // before issuing the next request.
+        await rpcThrottleController.waitIfNeeded({ requestId });
+
         await this.checkForEvents(requestId);
         this.reconnectAttempts = 0;
         this.lastSuccessfulPollAt = Date.now();
 
         const durationMs = Date.now() - pollStart;
         pollingMetrics.record(durationMs, true);
+        rpcThrottleController.recordSuccess();
 
         logger.info('Poll cycle complete', {
           requestId,
           durationMs,
         });
 
-        await this.delay(this.config.pollIntervalMs);
+        // Adaptive poll delay: the configured interval while healthy, a
+        // widened interval while recovering from provider throttling (#1255).
+        await this.delay(rpcThrottleController.nextPollDelayMs());
       } catch (error) {
         const durationMs = Date.now() - pollStart;
         pollingMetrics.record(durationMs, false);
+
+        // A provider rate-limit response is an expected transient condition,
+        // not an outage: record the throttle (which imposes a Retry-After /
+        // backoff pause and widens the poll interval) and keep the loop
+        // running without burning a reconnection attempt (#1255).
+        const throttle = detectRpcThrottle(error);
+        if (throttle.throttled && rpcThrottleController.isEnabled()) {
+          rpcThrottleController.recordThrottle(throttle, { requestId });
+          continue;
+        }
 
         logger.error('Error polling for events', {
           requestId,
@@ -182,7 +284,11 @@ export class EventSubscriber {
 
     for (const contractConfig of this.config.contractAddresses) {
       try {
+        const retrievalTimer = new StageTimer();
+        retrievalTimer.start('retrieval');
         const response = await this.getContractEvents(contractConfig);
+        retrievalTimer.end('retrieval');
+        const retrievalMs = retrievalTimer.snapshot().retrieval;
 
         const responseValidation = validateRpcResponse(response);
         if (!responseValidation.valid) {
@@ -230,7 +336,22 @@ export class EventSubscriber {
             continue;
           }
           try {
-            if (this.shouldProcessEvent(event, contractConfig, requestId, correlationId)) {
+            const validationTimer = new StageTimer();
+            validationTimer.start('decodeValidation');
+            const shouldProcess = this.shouldProcessEvent(
+              event,
+              contractConfig,
+              requestId,
+              correlationId,
+            );
+            validationTimer.end('decodeValidation');
+            if (shouldProcess) {
+              if (event && typeof event === 'object') {
+                this.preProcessTimings.set(event, {
+                  retrievalMs,
+                  validationMs: validationTimer.snapshot().decodeValidation,
+                });
+              }
               processableEvents.push({ event, correlationId });
             }
           } catch (error) {
@@ -476,17 +597,76 @@ export class EventSubscriber {
     });
   }
 
+  /**
+   * Processes one event and records its per-stage latency breakdown
+   * (issue #1120). The record is written in `finally`, so it is produced for
+   * every outcome; recording itself can never fail the event.
+   */
   private async processEvent(
-    event: StellarSDK.rpc.Api.EventResponse,
+    event: RpcEvent,
     contractConfig: ContractConfig,
     requestId: string = '',
     correlationId: string = '',
   ): Promise<boolean> {
+    const timer = new StageTimer();
+    const pre = event && typeof event === 'object' ? this.preProcessTimings.get(event) : undefined;
+    timer.add('retrieval', pre?.retrievalMs);
+    timer.add('decodeValidation', pre?.validationMs);
+    const outcome: { value: EventLatencyRecord['outcome'] } = { value: 'error' };
+
+    try {
+      return await this.runEventStages(
+        event,
+        contractConfig,
+        requestId,
+        correlationId,
+        timer,
+        outcome,
+      );
+    } finally {
+      try {
+        const record = eventLatencyStore.record({
+          eventId: event?.id,
+          contractAddress: contractConfig?.address,
+          outcome: outcome.value,
+          stages: timer.snapshot(),
+        });
+        // Associate the breakdown with the persisted processed_events row.
+        // recordStageTimings never rejects and is a no-op without a row.
+        if (this.deduplicationService && this.config.dryRun !== true && record.eventId) {
+          void this.deduplicationService.recordStageTimings(record.eventId, record.contractAddress, {
+            retrievalMs: record.stages.retrieval,
+            decodeValidationMs: record.stages.decodeValidation,
+            persistenceMs: record.stages.persistence,
+            notificationPrepMs: record.stages.notificationPrep,
+            totalMs: record.totalMs,
+            outcome: record.outcome,
+          });
+        }
+      } catch {
+        // Diagnostics are best-effort and must never interrupt processing.
+      }
+      if (event && typeof event === 'object') this.preProcessTimings.delete(event);
+    }
+  }
+
+  private async runEventStages(
+    event: RpcEvent,
+    contractConfig: ContractConfig,
+    requestId: string,
+    correlationId: string,
+    timer: StageTimer,
+    outcome: { value: EventLatencyRecord['outcome'] },
+  ): Promise<boolean> {
     correlationId = correlationId || requestId || generateCorrelationId();
     const eventStart = Date.now();
     const normalizationStart = Date.now();
+    timer.start('decodeValidation');
     const normalized = normalizeSorobanEvent(event, {
       contractAddress: contractConfig.address,
+      network: this.config.stellarNetwork,
+      ingestionPath: this.lastCursors.has(contractConfig.address) ? 'rpc-poll' : 'backfill',
+      processingStages: ['payload-validation', 'event-normalization'],
     });
     logger.info('Event processing stage complete', {
       requestId: correlationId,
@@ -497,6 +677,8 @@ export class EventSubscriber {
       durationMs: Date.now() - normalizationStart,
     });
     if (!normalized.ok) {
+      timer.end('decodeValidation');
+      outcome.value = 'skipped';
       logger.warn('Skipping event that failed normalization', {
         requestId: correlationId,
         correlationId,
@@ -507,12 +689,52 @@ export class EventSubscriber {
       return false;
     }
     const eventName = normalized.event.eventName;
+
+    // Event schema versioning (issue #1122): a version this listener does not
+    // understand is skipped rather than mis-decoded. It is not claimed in the
+    // deduplication store, so a re-scan after upgrading the listener still
+    // processes it. Returning true stops pointless retries of the same event.
+    if (!isSupportedEventSchemaVersion(normalized.event.eventSchemaVersion)) {
+      timer.end('decodeValidation');
+      outcome.value = 'skipped';
+      logger.warn('Skipping event with unsupported event schema version', {
+        requestId: correlationId,
+        correlationId,
+        contractAddress: contractConfig.address,
+        eventId: event.id,
+        eventName,
+        baseEventName: normalized.event.baseEventName,
+        eventSchemaVersion: normalized.event.eventSchemaVersion,
+      });
+      return true;
+    }
+
     const provenance = validateEventProvenance({
       network: this.config.stellarNetwork,
       contract: normalized.event.contractAddress,
       ledger: normalized.event.ledger,
       ingestionPath: this.lastCursors.has(contractConfig.address) ? 'rpc-poll' : 'backfill',
     });
+    const processingStages: ProcessingStage[] =
+      provenance.ok && provenance.provenance.ingestionPath === 'backfill'
+        ? [
+            'backfill-retrieval',
+            'payload-validation',
+            'event-normalization',
+            'transaction-enrichment',
+            'registry-storage',
+          ]
+        : [
+            'rpc-retrieval',
+            'payload-validation',
+            'event-normalization',
+            'transaction-enrichment',
+            'registry-storage',
+          ];
+    const processingProvenance =
+      provenance.ok
+        ? createEventProcessingProvenance(provenance.provenance, processingStages)
+        : null;
     if (provenance.ok) {
       logger.info('Event provenance', {
         requestId: correlationId,
@@ -521,7 +743,14 @@ export class EventSubscriber {
         ...provenanceDiagnostic(provenance.provenance),
       });
     }
+    const sourceMetadata = eventSourceMetadataFromProvenance(
+      provenance.ok ? provenance.provenance : null,
+    );
+    timer.end('decodeValidation');
     const isDryRun = this.config.dryRun === true;
+
+    // Persistence stage, part 1: deduplication lookup + registry write.
+    timer.start('persistence');
 
     // Check persistent deduplication first (to catch reorg duplicates)
     if (this.deduplicationService && !isDryRun) {
@@ -544,9 +773,41 @@ export class EventSubscriber {
           event.ledger,
         );
 
+        timer.end('persistence');
+        outcome.value = 'duplicate';
         return true;
       }
     }
+
+    // Enrich the event with blockchain transaction metadata. The resolver is
+    // best-effort: a failed/timed-out lookup degrades the metadata status but
+    // never blocks processing of the (still valid) event.
+    const txMetadata = await this.transactionMetadataResolver.resolve(event);
+    if (txMetadata.metadataStatus !== 'complete') {
+      logger.warn('Processed event carries incomplete transaction metadata', {
+        requestId: correlationId,
+        correlationId,
+        eventId: event.id,
+        contractAddress: contractConfig.address,
+        metadataStatus: txMetadata.metadataStatus,
+        missingFields: txMetadata.missingFields,
+        reason: txMetadata.reason,
+      });
+    }
+
+    const transformation = eventTransformationProfiles.transform(
+      {
+        eventId: normalized.event.eventId,
+        contractAddress: normalized.event.contractAddress,
+        eventName,
+        ledger: normalized.event.ledger,
+        type: normalized.event.eventType,
+        topic: normalized.event.topic,
+        value: normalized.event.value,
+        txHash: normalized.event.txHash ?? undefined,
+      },
+      { network: this.config.stellarNetwork ?? undefined },
+    );
 
     const displayEvent = eventRegistry.addFromInput({
       eventId: event.id,
@@ -557,7 +818,15 @@ export class EventSubscriber {
       topic: event.topic,
       value: event.value,
       txHash: event.txHash,
+      txMetadata,
+      provenance: processingProvenance ?? undefined,
+      sourceMetadata: sourceMetadata ?? undefined,
+      ...(transformation.transformedPayload !== null
+        ? { transformedPayload: transformation.transformedPayload }
+        : {}),
+      transformation: transformation.summary,
     });
+    timer.end('persistence');
 
     logger.info('Processing event', {
       requestId: correlationId,
@@ -575,6 +844,9 @@ export class EventSubscriber {
     let notificationSent = false;
     let processingError: string | undefined;
 
+    // Notification preparation: preference checks, building/sending the
+    // notification and the retry-queue hand-off.
+    timer.start('notificationPrep');
     if (this.discordService && !isDryRun) {
       const userId = contractConfig.userId ?? 'global';
       if (!preferenceStore.isCategoryEnabled(userId, 'discord')) {
@@ -613,8 +885,12 @@ export class EventSubscriber {
       }
     }
 
-    // Finalise the claim with the processing outcome.
+    timer.end('notificationPrep');
+    outcome.value = processingError ? 'error' : 'processed';
+
+    // Persistence stage, part 2: finalise the claim with the outcome.
     if (this.deduplicationService) {
+      timer.start('persistence');
       await this.deduplicationService.completeEvent(
         event.id,
         contractConfig.address,
@@ -624,7 +900,9 @@ export class EventSubscriber {
         notificationSent,
         processingError ? 'ERROR' : 'PROCESSED',
         processingError,
+        txMetadata,
       );
+      timer.end('persistence');
     }
 
     logger.info('Event processing complete', {

@@ -1,4 +1,4 @@
-import { Database } from '../database/database';
+﻿import { Database } from '../database/database';
 import logger from '../utils/logger';
 import { compressPayload, decompressPayload } from '../utils/payload-compression';
 import {
@@ -8,6 +8,7 @@ import {
   NotificationStatus,
   NotificationExecutionLog,
   DeadLetterQueueEntry,
+  DeadLetterRetryHistoryEntry,
   ScheduleRecoveryPolicy,
   RecurrenceRule,
 } from '../types/scheduled-notification';
@@ -21,6 +22,7 @@ import {
 } from './notification-stats-cache';
 import { calculateNextRun } from './recurrence';
 import { ScheduleAuditTrail } from './schedule-audit-trail';
+import { DestinationThroughputConfig } from '../types/destination';
 
 /**
  * Repository for scheduled notifications database operations
@@ -123,7 +125,7 @@ export class ScheduledNotificationRepository {
         );
 
         if (existing) {
-          logger.info('Duplicate notification skipped — deduplication key already exists', {
+          logger.info('Duplicate notification skipped â€” deduplication key already exists', {
             requestId,
             deduplicationKey: input.deduplicationKey,
             existingId: existing.id,
@@ -167,7 +169,7 @@ export class ScheduledNotificationRepository {
    * Due jobs are grouped by `COALESCE(contract_address, event_id, notification_type, 'default')`.
    * Within each group, jobs are ordered by priority ASC, execute_at ASC, id ASC.
    * The batch is filled **round-robin across groups** (rank 1 from every group,
-   * then rank 2, …) so one large due group cannot indefinitely delay other
+   * then rank 2, â€¦) so one large due group cannot indefinitely delay other
    * eligible schedule groups. Batch size is capped at MAX_SCHEDULER_BATCH_SIZE.
    *
    * A job whose `next_retry_at` is still in the future is deliberately skipped:
@@ -199,13 +201,6 @@ export class ScheduledNotificationRepository {
         lock_expires_at = ?,
         processing_started_at = ?
       WHERE id IN (
-        SELECT id FROM scheduled_notifications
-        WHERE status = ?
-          AND recovery_state IS NULL
-          AND execute_at <= ?
-          AND (next_retry_at IS NULL OR next_retry_at <= ?)
-        ORDER BY priority ASC, execute_at ASC
-        LIMIT ?
         WITH due AS (
           SELECT
             id,
@@ -218,6 +213,7 @@ export class ScheduledNotificationRepository {
             ) AS group_rank
           FROM scheduled_notifications
           WHERE status = ?
+            AND recovery_state IS NULL
             AND execute_at <= ?
             AND (next_retry_at IS NULL OR next_retry_at <= ?)
         ),
@@ -280,7 +276,7 @@ export class ScheduledNotificationRepository {
    *
    * Extends `lock_expires_at` only while this processor still owns the row, so a
    * worker that lost its claim can never take it back. Returns false when the
-   * lease is no longer held — the job has already reached a terminal state, was
+   * lease is no longer held â€” the job has already reached a terminal state, was
    * recovered by `recoverStaleLocks`, or was claimed by another worker.
    *
    * Without this heartbeat a delivery that outlives `lockTimeoutMs` is reset to
@@ -400,21 +396,6 @@ export class ScheduledNotificationRepository {
   /**
    * Mark notification as completed
    */
-  async markAsCompleted(id: number, requestId?: string): Promise<void> {
-    assertScheduleTransition(NotificationStatus.PROCESSING, NotificationStatus.COMPLETED);
-    const sql = `
-      UPDATE scheduled_notifications
-      SET 
-        status = ?,
-        processing_completed_at = ?,
-        updated_at = ?,
-        processor_id = NULL,
-        lock_expires_at = NULL
-      WHERE id = ?
-    `;
-
-    const now = new Date().toISOString();
-    await this.db.run(sql, [NotificationStatus.COMPLETED, now, now, id]);
   async markAsCompleted(
     id: number,
     requestId?: string,
@@ -463,13 +444,17 @@ export class ScheduledNotificationRepository {
         if (update.changes === 0) return;
         transitioned = true;
       } else {
-        await this.db.run(
+        // Atomic, status-guarded claim (#1163): only a row still PROCESSING is
+        // completed, so a cancellation that already moved it to CANCELLED
+        // between pickup and completion is not silently overwritten.
+        const update = await this.db.run(
           `UPDATE scheduled_notifications
            SET status = ?, processing_completed_at = ?, updated_at = ?,
                processor_id = NULL, lock_expires_at = NULL
-           WHERE id = ?`,
-          [NotificationStatus.COMPLETED, now, now, id],
+           WHERE id = ? AND status = ?`,
+          [NotificationStatus.COMPLETED, now, now, id, NotificationStatus.PROCESSING],
         );
+        if (update.changes === 0) return;
         transitioned = true;
       }
     });
@@ -492,8 +477,6 @@ export class ScheduledNotificationRepository {
   }
 
   /** Mark a notification expired and release its processing lock. */
-  async markAsExpired(id: number): Promise<void> {
-    assertScheduleTransition(NotificationStatus.PROCESSING, NotificationStatus.EXPIRED);
   async markAsExpired(id: number, reason = 'Notification expired before delivery'): Promise<void> {
     const now = new Date().toISOString();
     const errorMessage = reason;
@@ -513,6 +496,205 @@ export class ScheduledNotificationRepository {
       ],
     );
     this.statsCache.invalidate();
+  }
+
+  /**
+   * Defer a notification to a future delivery time because it fell inside a
+   * quiet-hours / restricted delivery window (#1227).
+   *
+   * The underlying event record is preserved: the row stays PENDING, its
+   * payload, event_id, contract_address and metadata are untouched. Only
+   * `execute_at` is pushed forward to the next window opening and
+   * `next_retry_at` is cleared so the scheduler picks it up as soon as the
+   * window opens. The deferral is recorded in `error_details` for observability
+   * without overwriting the payload.
+   *
+   * Returns false when the row is not in a deferrable state (already claimed,
+   * terminal, or missing).
+   */
+  async deferToDeliveryWindow(
+    id: number,
+    resumeAt: Date,
+    reason: string = 'QUIET_HOURS',
+    requestId?: string,
+  ): Promise<boolean> {
+    const now = new Date().toISOString();
+    const details = JSON.stringify({
+      code: 'DEFERRED_DELIVERY_WINDOW',
+      reason,
+      deferredAt: now,
+      resumeAt: resumeAt.toISOString(),
+    });
+
+    const result = await this.db.run(
+      `UPDATE scheduled_notifications
+       SET execute_at = ?, next_retry_at = NULL, error_details = ?, updated_at = ?,
+           processor_id = NULL, lock_expires_at = NULL
+       WHERE id = ? AND status = ?`,
+      [resumeAt.toISOString(), details, now, id, NotificationStatus.PENDING],
+    );
+
+    if (result.changes > 0) {
+      this.statsCache.invalidate();
+      logger.info('Notification deferred to delivery window', {
+        requestId,
+        id,
+        resumeAt: resumeAt.toISOString(),
+        reason,
+      });
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * Batch variant of {@link deferToDeliveryWindow}. Each entry maps a
+   * notification id to the time its delivery window next opens. Rows that are
+   * no longer deferrable are skipped. Returns the number of rows deferred.
+   */
+  async deferManyToDeliveryWindow(
+    deferrals: Array<{ id: number; resumeAt: Date; reason?: string }>,
+    requestId?: string,
+  ): Promise<number> {
+    if (deferrals.length === 0) return 0;
+
+    let deferred = 0;
+    await this.db.transaction(async () => {
+      for (const entry of deferrals) {
+        const ok = await this.deferToDeliveryWindow(
+          entry.id,
+          entry.resumeAt,
+          entry.reason ?? 'QUIET_HOURS',
+          requestId,
+        );
+        if (ok) deferred += 1;
+      }
+    });
+
+    if (deferred > 0) {
+      logger.info('Batch deferred notifications to delivery windows', {
+        requestId,
+        deferred,
+        total: deferrals.length,
+      });
+    }
+
+    return deferred;
+  }
+
+  /**
+   * Read the optional destination-specific outbound throughput configuration.
+   */
+  async getDestinationThroughputConfig(
+    scheduledNotificationId: number,
+  ): Promise<DestinationThroughputConfig | null> {
+    const row = await this.db.get<{
+      destination_id: string;
+      settings_json: string;
+    }>(
+      `SELECT d.id AS destination_id, d.settings_json
+       FROM scheduled_notification_destinations snd
+       JOIN destinations d ON d.id = snd.destination_id
+       WHERE snd.scheduled_notification_id = ?`,
+      [scheduledNotificationId],
+    );
+    if (!row) return null;
+
+    const settings = JSON.parse(row.settings_json || '{}') as Record<string, unknown>;
+    const deliveryLimit = Number(settings.deliveryLimit);
+    const deliveryIntervalMs = Number(settings.deliveryIntervalMs);
+    if (!settings.deliveryLimit && !settings.deliveryIntervalMs) return null;
+    if (
+      !Number.isInteger(deliveryLimit) ||
+      deliveryLimit < 1 ||
+      !Number.isInteger(deliveryIntervalMs) ||
+      deliveryIntervalMs < 1
+    ) {
+      throw new Error(`Invalid throughput configuration for destination '${row.destination_id}'`);
+    }
+
+    return {
+      destinationId: row.destination_id,
+      deliveryLimit,
+      deliveryIntervalMs,
+    };
+  }
+
+  /**
+   * Park a claimed notification for throughput throttling without consuming a retry.
+   */
+  async deferForThroughput(
+    id: number,
+    resumeAt: Date,
+    reason: string,
+    requestId?: string,
+  ): Promise<boolean> {
+    const now = new Date().toISOString();
+    const details = JSON.stringify({
+      code: 'DEFERRED_DESTINATION_THROUGHPUT',
+      reason,
+      deferredAt: now,
+      resumeAt: resumeAt.toISOString(),
+    });
+    const result = await this.db.run(
+      `UPDATE scheduled_notifications
+       SET status = ?, next_retry_at = ?, error_details = ?, updated_at = ?,
+           processor_id = NULL, lock_expires_at = NULL
+       WHERE id = ? AND status = ?`,
+      [
+        NotificationStatus.PENDING,
+        resumeAt.toISOString(),
+        details,
+        now,
+        id,
+        NotificationStatus.PROCESSING,
+      ],
+    );
+
+    if (result.changes > 0) {
+      this.statsCache.invalidate();
+      logger.info('Notification deferred by destination throughput limit', {
+        requestId,
+        id,
+        resumeAt: resumeAt.toISOString(),
+        reason,
+      });
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Find PENDING notifications whose delivery window has reopened and are due
+   * for delivery. Used by the scheduler to resume notifications that were
+   * deferred during quiet hours without discarding the event record.
+   *
+   * Only rows previously deferred via {@link deferToDeliveryWindow} are
+   * considered (identified by the DEFERRED_DELIVERY_WINDOW marker), so this
+   * never interferes with normal scheduling.
+   */
+  async fetchDeferredDueForDelivery(
+    now: Date = new Date(),
+    limit: number = ScheduledNotificationRepository.MAX_SCHEDULER_BATCH_SIZE,
+  ): Promise<ScheduledNotification[]> {
+    const cappedLimit = Math.min(
+      Math.max(1, Math.floor(limit) || 1),
+      ScheduledNotificationRepository.MAX_SCHEDULER_BATCH_SIZE,
+    );
+
+    const rows = await this.db.all<ScheduledNotificationRow>(
+      `SELECT * FROM scheduled_notifications
+       WHERE status = ?
+         AND recovery_state IS NULL
+         AND execute_at <= ?
+         AND error_details LIKE '%"code":"DEFERRED_DELIVERY_WINDOW"%'
+       ORDER BY priority ASC, execute_at ASC, id ASC
+       LIMIT ?`,
+      [NotificationStatus.PENDING, now.toISOString(), cappedLimit],
+    );
+
+    return rows.map((row) => this.rowToModel(row));
   }
 
   /**
@@ -702,6 +884,45 @@ export class ScheduledNotificationRepository {
       retry_count: number;
     }>(sql);
 
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const notificationIds = rows.map((row) => row.scheduled_notification_id);
+    const placeholders = notificationIds.map(() => '?').join(', ');
+    const historyRows = await this.db.all<{
+      scheduled_notification_id: number;
+      execution_attempt: number;
+      execution_time: string;
+      status: 'SUCCESS' | 'FAILED' | 'RETRY' | 'DEAD_LETTERED';
+      error_message: string | null;
+      response_data: string | null;
+      duration_ms: number | null;
+    }>(
+      `
+        SELECT scheduled_notification_id, execution_attempt, execution_time, status,
+          error_message, response_data, duration_ms
+        FROM notification_execution_log
+        WHERE scheduled_notification_id IN (${placeholders})
+        ORDER BY scheduled_notification_id, execution_attempt, execution_time
+      `,
+      notificationIds,
+    );
+
+    const historyByNotification = new Map<number, DeadLetterRetryHistoryEntry[]>();
+    for (const row of historyRows) {
+      const history = historyByNotification.get(row.scheduled_notification_id) ?? [];
+      history.push({
+        executionAttempt: row.execution_attempt,
+        executionTime: new Date(row.execution_time),
+        status: row.status,
+        errorMessage: row.error_message,
+        responseData: row.response_data,
+        durationMs: row.duration_ms,
+      });
+      historyByNotification.set(row.scheduled_notification_id, history);
+    }
+
     return rows.map((row) => ({
       id: row.id,
       originalNotificationId: row.scheduled_notification_id,
@@ -713,6 +934,7 @@ export class ScheduledNotificationRepository {
       createdAt: new Date(row.created_at),
       lastRetriedAt: row.last_retried_at ? new Date(row.last_retried_at) : null,
       retryCount: row.retry_count,
+      retryHistory: historyByNotification.get(row.scheduled_notification_id) ?? [],
     }));
   }
 
@@ -939,7 +1161,7 @@ export class ScheduledNotificationRepository {
   /**
    * Update mutable fields on a PENDING scheduled notification.
    */
-  async updatePending(
+  async updatePendingFields(
     id: number,
     updates: { executeAt?: Date; priority?: number },
   ): Promise<boolean> {
@@ -1339,6 +1561,41 @@ export class ScheduledNotificationRepository {
   }
 
   /**
+   * Persist explicit ownership and destination reference for a scheduled notification.
+   */
+  async bindDestinationOwnership(
+    scheduledNotificationId: number,
+    destinationId: string,
+    ownerId: string,
+  ): Promise<void> {
+    await this.db.run(
+      `INSERT OR REPLACE INTO scheduled_notification_destinations (
+        scheduled_notification_id, destination_id, owner_id
+      ) VALUES (?, ?, ?)`,
+      [scheduledNotificationId, destinationId, ownerId],
+    );
+  }
+
+  /**
+   * Look up the destination and owner bound to a scheduled notification, if any.
+   */
+  async getDestinationBinding(
+    scheduledNotificationId: number,
+  ): Promise<{ destinationId: string | null; ownerId: string } | null> {
+    const row = await this.db.get<{ destination_id: string | null; owner_id: string }>(
+      `SELECT destination_id, owner_id
+       FROM scheduled_notification_destinations
+       WHERE scheduled_notification_id = ?`,
+      [scheduledNotificationId],
+    );
+    if (!row) return null;
+    return {
+      destinationId: row.destination_id,
+      ownerId: row.owner_id,
+    };
+  }
+
+  /**
    * Convert database row to model
    */
   private rowToModel(row: ScheduledNotificationRow): ScheduledNotification {
@@ -1397,3 +1654,4 @@ export class ScheduledNotificationRepository {
     };
   }
 }
+
