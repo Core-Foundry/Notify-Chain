@@ -13,11 +13,16 @@ async function count(db: Database, sql: string, params: unknown[] = []): Promise
   return (await db.get<{ n: number }>(sql, params))!.n;
 }
 
-async function insertEvent(db: Database, eventId: string, fingerprint = `fp-${eventId}`): Promise<void> {
+async function insertEvent(
+  db: Database,
+  eventId: string,
+  fingerprint = `fp-${eventId}`,
+  network = 'unknown',
+): Promise<void> {
   await db.run(
-    `INSERT INTO processed_events (event_id, contract_address, fingerprint, ledger_number, event_type)
-     VALUES (?, 'CA', ?, 1, 'contract')`,
-    [eventId, fingerprint],
+    `INSERT INTO processed_events (event_id, contract_address, network, fingerprint, ledger_number, event_type)
+     VALUES (?, 'CA', ?, ?, 1, 'contract')`,
+    [eventId, network, fingerprint],
   );
 }
 
@@ -49,7 +54,7 @@ describe('Database transaction boundaries (#1121)', () => {
     await expect(
       db.transaction(async () => {
         await insertEvent(db, 'a');
-        await insertEvent(db, 'a', 'other-fp'); // violates UNIQUE (contract_address, event_id)
+        await insertEvent(db, 'a', 'other-fp'); // violates UNIQUE (network, contract_address, event_id)
       }),
     ).rejects.toThrow(/UNIQUE constraint failed/);
     expect(await count(db, 'SELECT COUNT(*) AS n FROM processed_events')).toBe(0);
@@ -104,9 +109,34 @@ describe('event integrity constraints (#1121)', () => {
     expect(
       await count(
         db,
-        "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'ux_processed_events_contract_event'",
+        "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'ux_processed_events_network_contract_event'",
       ),
     ).toBe(1);
+  });
+
+  it('refuses bootstrap integrity setup when legacy duplicate events exist', async () => {
+    await db.run('DROP INDEX ux_processed_events_network_contract_event');
+    await insertEvent(db, 'duplicate', 'fp-one');
+    await insertEvent(db, 'duplicate', 'fp-two');
+
+    await expect((db as any).applyEventIntegrityConstraints()).rejects.toThrow(/duplicate/);
+    expect(await count(db, 'SELECT COUNT(*) AS n FROM processed_events')).toBe(2);
+    expect(
+      await count(
+        db,
+        "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'ux_processed_events_network_contract_event'",
+      ),
+    ).toBe(0);
+  });
+
+  it('scopes event uniqueness to the Stellar network', async () => {
+    await insertEvent(db, 'shared-id', 'testnet-fingerprint', 'testnet');
+    await insertEvent(db, 'shared-id', 'mainnet-fingerprint', 'mainnet');
+
+    expect(await count(db, "SELECT COUNT(*) AS n FROM processed_events WHERE event_id = 'shared-id'")).toBe(2);
+    await expect(insertEvent(db, 'shared-id', 'duplicate-fingerprint', 'testnet')).rejects.toThrow(
+      /UNIQUE constraint failed/,
+    );
   });
 
   it('rejects timings that reference a missing event', async () => {

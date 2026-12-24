@@ -34,7 +34,7 @@ async function main(): Promise<void> {
     rpcUrl: config.stellarRpcUrl,
     contractConfigs: config.contractAddresses,
     backfillConfig: config.backfill ?? {},
-    deduplicationService: new EventDeduplicationService(db),
+    deduplicationService: new EventDeduplicationService(db, { network: config.stellarNetwork }),
     discordService: config.discord ? new DiscordNotificationService(config.discord) : null,
   });
 

@@ -64,27 +64,38 @@ describe('NotificationTimelineView', () => {
     await waitFor(() => expect(mockFetch).toHaveBeenCalledWith(7));
 
     const items = screen.getAllByRole('listitem');
-    // entries should be chronological: RETRY first, COMPLETED second
-    expect(items[0]).toHaveTextContent(/retrying/i);
-    expect(items[1]).toHaveTextContent(/delivered/i);
+    expect(items[0]).toHaveTextContent(/notification created/i);
+    expect(items[1]).toHaveTextContent(/retrying/i);
+    expect(items[2]).toHaveTextContent(/delivered/i);
+    expect(items[0].querySelector('time')).toHaveAttribute('dateTime', MOCK_TIMELINE.createdAt);
   });
 
-  it('shows error message from failed entries', async () => {
+  it('highlights failed attempts and expands their delivery details', async () => {
     mockFetch.mockResolvedValue(MOCK_TIMELINE);
     renderView();
     fireEvent.change(screen.getByLabelText(/notification id/i), { target: { value: '7' } });
     fireEvent.submit(screen.getByRole('search'));
 
-    await waitFor(() => expect(screen.getByText(/network timeout/i)).toBeInTheDocument());
+    const failedAttempt = await screen.findByText('Failed attempt');
+    expect(failedAttempt.closest('li')).toHaveClass('timeline__entry--failed');
+    const details = screen.getByText(/network timeout/i).closest('details');
+    expect(details).not.toHaveAttribute('open');
+
+    const summary = details?.querySelector('summary');
+    if (!summary) throw new Error('Attempt details summary was not rendered.');
+    fireEvent.click(summary);
+    expect(details).toHaveAttribute('open');
+    expect(screen.getByText(/duration: 500 ms/i)).toBeInTheDocument();
   });
 
-  it('shows empty state when no entries returned', async () => {
+  it('shows the creation stage when no delivery attempts have been recorded', async () => {
     mockFetch.mockResolvedValue({ ...MOCK_TIMELINE, entries: [] });
     renderView();
     fireEvent.change(screen.getByLabelText(/notification id/i), { target: { value: '7' } });
     fireEvent.submit(screen.getByRole('search'));
 
-    await waitFor(() => expect(screen.getByText(/no history entries/i)).toBeInTheDocument());
+    expect(await screen.findByText(/notification created/i)).toBeInTheDocument();
+    expect(screen.getByText(/no delivery attempts have been recorded yet/i)).toBeInTheDocument();
   });
 
   it('shows API error message on fetch failure', async () => {

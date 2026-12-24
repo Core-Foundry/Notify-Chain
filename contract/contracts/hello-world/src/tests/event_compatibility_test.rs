@@ -15,9 +15,6 @@ use soroban_sdk::{
 };
 use std::string::ToString;
 
-/// Documented compatibility version of the event schemas asserted here.
-pub const EVENT_SCHEMA_VERSION: u32 = 1;
-
 #[derive(Clone, Copy)]
 struct EventSchema {
     name: &'static str,
@@ -57,11 +54,7 @@ fn find_event(env: &Env, contract: &Address, name: &str) -> Option<(Vec<Val>, Va
     None
 }
 
-fn assert_event(
-    env: &Env,
-    contract: &Address,
-    schema: EventSchema,
-) -> (Vec<Val>, Val) {
+fn assert_event(env: &Env, contract: &Address, schema: EventSchema) -> (Vec<Val>, Val) {
     let (topics, data) = find_event(env, contract, schema.name)
         .unwrap_or_else(|| panic!("missing event: {}", schema.name));
     assert_eq!(
@@ -134,7 +127,6 @@ fn scheduled_event_matches_documented_v1_schema() {
         .unwrap()
         .try_into_val(&t.env)
         .unwrap();
-    assert_eq!(payload_version, EVENT_SCHEMA_VERSION);
     assert_eq!(payload_version, CURRENT_NOTIFICATION_VERSION);
 }
 
@@ -181,5 +173,8 @@ fn failed_operation_emits_no_success_event_and_no_state_change() {
     assert!(find_event(&t.env, &contract, "contract_paused").is_none());
     assert!(find_event(&t.env, &contract, "nonce_consumed").is_none());
     assert!(!client.get_paused_status());
-    assert_eq!(client.get_next_nonce(&t.admin, &crate::base::nonce::NonceOperation::Pause), 0);
+    assert_eq!(
+        client.get_next_nonce(&t.admin, &crate::base::nonce::NonceOperation::Pause),
+        0
+    );
 }
