@@ -1,4 +1,7 @@
-use crate::types::{ApiCredential, ApiCredentialRotation, Dispute, Submission, Task};
+use crate::types::{
+    ApiCredential, ApiCredentialRotation, Dispute, DisputeEvidenceReference, Submission,
+    SubmissionAcknowledgement, Task,
+};
 use soroban_sdk::{Address, Env, Vec};
 
 // Storage keys (instance-level, string slices)
@@ -55,6 +58,23 @@ pub fn submission_exists(env: &Env, submission_id: u64) -> bool {
     env.storage().persistent().has(&key)
 }
 
+// Submission acknowledgement storage
+pub fn get_submission_acknowledgement(
+    env: &Env,
+    submission_id: u64,
+) -> Option<SubmissionAcknowledgement> {
+    let key = ("SUB_ACK", submission_id);
+    env.storage().persistent().get(&key)
+}
+
+pub fn set_submission_acknowledgement(
+    env: &Env,
+    acknowledgement: &SubmissionAcknowledgement,
+) {
+    let key = ("SUB_ACK", acknowledgement.submission_id);
+    env.storage().persistent().set(&key, acknowledgement);
+}
+
 // Task submissions mapping
 pub fn get_task_submissions(env: &Env, task_id: u64) -> Vec<u64> {
     let key = ("TASK_SUBS", task_id);
@@ -96,6 +116,27 @@ pub fn set_dispute(env: &Env, dispute: &Dispute) {
 pub fn dispute_exists(env: &Env, dispute_id: u64) -> bool {
     let key = (DISPUTE_COUNTER, dispute_id);
     env.storage().persistent().has(&key)
+}
+
+pub fn get_dispute_evidence_references(
+    env: &Env,
+    dispute_id: u64,
+) -> Vec<DisputeEvidenceReference> {
+    let key = ("DISP_EVIDENCE", dispute_id);
+    env.storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(Vec::new(env))
+}
+
+pub fn add_dispute_evidence_reference(
+    env: &Env,
+    evidence_reference: &DisputeEvidenceReference,
+) {
+    let key = ("DISP_EVIDENCE", evidence_reference.dispute_id);
+    let mut references = get_dispute_evidence_references(env, evidence_reference.dispute_id);
+    references.push_back(evidence_reference.clone());
+    env.storage().persistent().set(&key, &references);
 }
 
 pub fn has_active_dispute(env: &Env, task_id: u64, submission_id: u64) -> bool {

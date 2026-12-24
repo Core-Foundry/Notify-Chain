@@ -1,5 +1,7 @@
 use crate::events;
 use crate::storage;
+use crate::types::{Error, Submission, SubmissionAcknowledgement, SubmissionStatus, TaskStatus};
+use soroban_sdk::{panic_with_error, token, Address, Env, String};
 use crate::types::{Error, RewardAllocation, Submission, SubmissionStatus, TaskStatus};
 use soroban_sdk::{panic_with_error, token, Address, Env, String, Vec};
 
@@ -67,6 +69,43 @@ pub fn submit_work(
     events::emit_work_submitted(env, task_id, submission_id, &contributor, &work_url);
 
     submission_id
+}
+
+/// Record the task poster's receipt of a pending submission without approving it.
+pub fn acknowledge_submission(env: &Env, task_id: u64, submission_id: u64, poster: Address) {
+    if !storage::task_exists(env, task_id) {
+        panic_with_error!(env, Error::TaskNotFound);
+    }
+
+    let task = storage::get_task(env, task_id);
+    if task.poster != poster {
+        panic_with_error!(env, Error::Unauthorized);
+    }
+
+    if !storage::submission_exists(env, submission_id) {
+        panic_with_error!(env, Error::SubmissionNotFound);
+    }
+
+    let submission = storage::get_submission(env, submission_id);
+    if submission.task_id != task_id {
+        panic_with_error!(env, Error::Unauthorized);
+    }
+    if submission.status != SubmissionStatus::Pending {
+        panic_with_error!(env, Error::InvalidSubmissionStatus);
+    }
+    if storage::get_submission_acknowledgement(env, submission_id).is_some() {
+        panic_with_error!(env, Error::SubmissionAlreadyAcknowledged);
+    }
+
+    let acknowledged_at = env.ledger().timestamp();
+    let acknowledgement = SubmissionAcknowledgement {
+        task_id,
+        submission_id,
+        acknowledged_by: poster.clone(),
+        acknowledged_at,
+    };
+    storage::set_submission_acknowledgement(env, &acknowledgement);
+    events::emit_submission_acknowledged(env, task_id, submission_id, &poster, acknowledged_at);
 }
 
 /// Approve a submission and release payment

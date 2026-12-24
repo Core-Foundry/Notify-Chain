@@ -179,6 +179,9 @@ impl TaskBountyContract {
         submission::approve_submission(&env, task_id, submission_id, poster)
     }
 
+    /// Acknowledge receipt of a pending submission without approving it.
+    /// Only the task poster may acknowledge, and a second acknowledgement fails.
+    pub fn acknowledge_submission(env: Env, task_id: u64, submission_id: u64, poster: Address) {
     /// Requires `threshold` of `reviewers` to approve a submission before the
     /// reward is released (#1233). Poster only, before completion.
     pub fn configure_reviewers(
@@ -201,6 +204,8 @@ impl TaskBountyContract {
         if storage::is_paused(&env) {
             panic_with_error!(env, types::Error::ContractPaused);
         }
+
+        submission::acknowledge_submission(&env, task_id, submission_id, poster)
         review::configure_reviewers(&env, task_id, &poster, reviewers, threshold)
     }
 
@@ -263,6 +268,14 @@ impl TaskBountyContract {
         storage::get_submission(&env, submission_id)
     }
 
+    /// Return the receipt acknowledgement for a submission, if one exists.
+    pub fn get_submission_acknowledgement(
+        env: Env,
+        submission_id: u64,
+    ) -> Option<types::SubmissionAcknowledgement> {
+        storage::get_submission_acknowledgement(&env, submission_id)
+    }
+
     pub fn get_task_submissions(env: Env, task_id: u64) -> Vec<u64> {
         storage::get_task_submissions(&env, task_id)
     }
@@ -308,6 +321,30 @@ impl TaskBountyContract {
         dispute::resolve_dispute(&env, dispute_id, resolver, ruling)
     }
 
+    /// Register an HTTPS or IPFS evidence reference for an open dispute.
+    pub fn register_dispute_evidence(
+        env: Env,
+        dispute_id: u64,
+        submitter: Address,
+        reference: String,
+    ) {
+        submitter.require_auth();
+        if storage::is_paused(&env) {
+            panic_with_error!(env, types::Error::ContractPaused);
+        }
+
+        dispute::register_evidence_reference(&env, dispute_id, submitter, reference)
+    }
+
+    /// Return the outcome classifications supported by this contract.
+    pub fn get_supported_dispute_outcomes(env: Env) -> Vec<types::DisputeOutcome> {
+        let mut outcomes = Vec::new(&env);
+        outcomes.push_back(types::DisputeOutcome::ContributorPrevails);
+        outcomes.push_back(types::DisputeOutcome::TaskPosterPrevails);
+        outcomes.push_back(types::DisputeOutcome::NoChange);
+        outcomes
+    }
+
     /// Escalate a dispute whose resolution deadline has elapsed.
     /// Anyone may trigger escalation once the deadline has passed.
     pub fn escalate_dispute(env: Env, dispute_id: u64, escalated_by: Address) {
@@ -318,6 +355,14 @@ impl TaskBountyContract {
     /// Returns the dispute record for the given dispute id.
     pub fn get_dispute(env: Env, dispute_id: u64) -> Dispute {
         dispute::get_dispute(&env, dispute_id)
+    }
+
+    /// Return the evidence references associated with an existing dispute.
+    pub fn get_dispute_evidence_references(
+        env: Env,
+        dispute_id: u64,
+    ) -> Vec<types::DisputeEvidenceReference> {
+        dispute::get_evidence_references(&env, dispute_id)
     }
 
     /// Returns true if the resolution deadline for the given dispute has elapsed.

@@ -177,9 +177,37 @@ impl AutoShareContract {
         autoshare_logic::get_all_groups(env)
     }
 
-    /// Retrieves all AutoShare groups created by a specific address.
+    /// Retrieves all AutoShare groups currently administered by a specific address.
     pub fn get_groups_by_creator(env: Env, creator: Address) -> Vec<base::types::AutoShareDetails> {
         autoshare_logic::get_groups_by_creator(env, creator)
+    }
+
+    /// Returns the nominated administrator for a group, if a transfer is pending.
+    pub fn get_pending_group_admin(
+        env: Env,
+        id: BytesN<32>,
+    ) -> Result<Option<Address>, base::errors::Error> {
+        autoshare_logic::get_pending_group_admin(env, id)
+    }
+
+    /// Nominates a new group administrator. The current administrator retains
+    /// control until the nominee accepts.
+    pub fn initiate_group_admin_transfer(
+        env: Env,
+        id: BytesN<32>,
+        current_admin: Address,
+        new_admin: Address,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::initiate_group_admin_transfer(env, id, current_admin, new_admin)
+    }
+
+    /// Accepts a group-administrator transfer previously initiated for `id`.
+    pub fn accept_group_admin_transfer(
+        env: Env,
+        id: BytesN<32>,
+        new_admin: Address,
+    ) -> Result<(), base::errors::Error> {
+        autoshare_logic::accept_group_admin_transfer(env, id, new_admin)
     }
 
     /// Checks if an address is a member of a specific group.
@@ -1618,6 +1646,8 @@ mod tests {
     mod expiration_test;
     mod expired_authorization_test;
     mod extended_coverage_test;
+    mod group_admin_transfer_test;
+    mod deadline_extension_test;
     mod fuzz_test;
     mod group_withdrawal_test;
     mod initialization_state_test;

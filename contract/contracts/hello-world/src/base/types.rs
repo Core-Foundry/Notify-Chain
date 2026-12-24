@@ -33,7 +33,7 @@ pub const CURRENT_NOTIFICATION_VERSION: u32 = 1;
 pub struct AutoShareDetails {
     /// Unique group identifier.
     pub id: BytesN<32>,
-    /// Address that created and administers this group.
+    /// Address that currently administers this group (initially its creator).
     pub creator: Address,
     /// Default notification priority for events emitted by this group.
     pub priority: NotificationPriority,

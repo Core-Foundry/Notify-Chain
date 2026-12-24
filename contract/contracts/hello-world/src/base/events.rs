@@ -153,6 +153,34 @@ pub struct GroupActivated {
     pub id: BytesN<32>,
 }
 
+/// Emitted when a group administrator nominates a new administrator.
+#[contractevent]
+#[derive(Clone)]
+pub struct GroupAdminTransferInitiated {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub current_admin: Address,
+    pub pending_admin: Address,
+}
+
+/// Emitted when a nominated group administrator accepts the role.
+#[contractevent]
+#[derive(Clone)]
+pub struct GroupAdminTransferred {
+    #[topic]
+    pub group_id: BytesN<32>,
+    #[topic]
+    pub category: NotificationCategory,
+    #[topic]
+    pub priority: NotificationPriority,
+    pub previous_admin: Address,
+    pub new_admin: Address,
+}
+
 // ============================================================================
 // Admin / system events
 // ============================================================================

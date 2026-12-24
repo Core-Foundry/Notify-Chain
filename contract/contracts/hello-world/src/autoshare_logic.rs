@@ -18,6 +18,14 @@ use crate::base::events::{
     Withdrawal,
     AdminTransferred, AuditAction, AuditRecordAppended, AuthorizationFailure, AutoshareCreated,
     AutoshareUpdated, BatchNotificationsCreated, BatchProcessingCompleted, CategoryRegistered,
+    ChannelMetadataUpdated, ContractPaused, ContractUnpaused, GroupActivated, GroupDeactivated,
+    GroupAdminTransferInitiated, GroupAdminTransferred, NetworkConfigInitialized,
+    NotificationAccessed, NotificationAcknowledged, NotificationArchived, NotificationCategory,
+    NotificationDelivered, NotificationExpired, NotificationExtended,
+    NotificationLimitsConfigured, NotificationPriority, NotificationRecalled, NotificationRevoked,
+    NotificationScheduled, OwnershipTransferInitiated, OwnershipTransferred, RecordsCleanedUp,
+    ScheduledNotificationCancelled, SchemaVersionSet, SubscriptionCancelled,
+    TaskDeadlineExtended, Withdrawal, publish_operation_correlation,
     ChannelMetadataUpdated, ContractPaused, ContractUnpaused, DeadlineExtensionDecided,
     DeadlineExtensionRequested, GroupActivated, GroupDeactivated, MemberRoleUpdated,
     NetworkConfigInitialized, NotificationAccessed, NotificationAcknowledged, NotificationArchived,
@@ -77,6 +85,7 @@ use soroban_sdk::{contracttype, token, Address, BytesN, Env, Map, String, Vec};
 #[contracttype]
 pub enum DataKey {
     AutoShare(BytesN<32>),
+    PendingGroupAdmin(BytesN<32>),
     AllGroups,
     UserPaymentHistory(Address),
     GroupPaymentHistory(BytesN<32>),
@@ -316,7 +325,7 @@ pub fn get_all_groups(env: Env) -> Vec<AutoShareDetails> {
     result
 }
 
-/// Retrieves all AutoShare groups created by a specific address.
+/// Retrieves all AutoShare groups currently administered by a specific address.
 pub fn get_groups_by_creator(env: Env, creator: Address) -> Vec<AutoShareDetails> {
     let all_groups = get_all_groups(env.clone());
     let mut result: Vec<AutoShareDetails> = Vec::new(&env);
@@ -327,6 +336,99 @@ pub fn get_groups_by_creator(env: Env, creator: Address) -> Vec<AutoShareDetails
         }
     }
     result
+}
+
+/// Returns the address nominated to administer a group, if a transfer is pending.
+pub fn get_pending_group_admin(env: Env, id: BytesN<32>) -> Result<Option<Address>, Error> {
+    get_autoshare(env.clone(), id.clone())?;
+    Ok(env
+        .storage()
+        .persistent()
+        .get(&DataKey::PendingGroupAdmin(id)))
+}
+
+/// Nominate a new group administrator. The current administrator retains
+/// control until the nominee accepts.
+pub fn initiate_group_admin_transfer(
+    env: Env,
+    id: BytesN<32>,
+    current_admin: Address,
+    new_admin: Address,
+) -> Result<(), Error> {
+    current_admin.require_auth();
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let key = DataKey::AutoShare(id.clone());
+    let details: AutoShareDetails = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(Error::NotFound)?;
+    if details.creator != current_admin {
+        publish_authorization_failure(&env, &current_admin, "initiate_group_admin_transfer");
+        return Err(Error::Unauthorized);
+    }
+    if current_admin == new_admin {
+        return Err(Error::ZeroAddressTransfer);
+    }
+
+    env.storage()
+        .persistent()
+        .set(&DataKey::PendingGroupAdmin(id.clone()), &new_admin);
+    GroupAdminTransferInitiated {
+        group_id: id,
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::Critical,
+        current_admin,
+        pending_admin: new_admin,
+    }
+    .publish(&env);
+    Ok(())
+}
+
+/// Complete a group-administrator transfer nominated by the current admin.
+pub fn accept_group_admin_transfer(
+    env: Env,
+    id: BytesN<32>,
+    new_admin: Address,
+) -> Result<(), Error> {
+    new_admin.require_auth();
+    if get_paused_status(&env) {
+        return Err(Error::ContractPaused);
+    }
+
+    let key = DataKey::AutoShare(id.clone());
+    let mut details: AutoShareDetails = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(Error::NotFound)?;
+    let pending_key = DataKey::PendingGroupAdmin(id.clone());
+    let pending_admin: Address = env
+        .storage()
+        .persistent()
+        .get(&pending_key)
+        .ok_or(Error::NoPendingOwnershipTransfer)?;
+    if pending_admin != new_admin {
+        return Err(Error::NotPendingOwner);
+    }
+
+    let previous_admin = details.creator.clone();
+    details.creator = new_admin.clone();
+    env.storage().persistent().set(&key, &details);
+    env.storage().persistent().remove(&pending_key);
+
+    GroupAdminTransferred {
+        group_id: id,
+        category: NotificationCategory::Group,
+        priority: NotificationPriority::Critical,
+        previous_admin,
+        new_admin,
+    }
+    .publish(&env);
+    Ok(())
 }
 
 /// Checks if a given address is a member of a specific AutoShare group.
