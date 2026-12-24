@@ -482,6 +482,7 @@ export const useMyFeatureStore = create<MyFeatureState>((set) => ({
 
 | Document | Contents |
 |----------|----------|
+| [`FRONTEND_STATE_MANAGEMENT.md`](FRONTEND_STATE_MANAGEMENT.md) | State management conventions: Zustand stores, React Context, hook-local state, API data flow, optimistic updates, localStorage rules (#1399) |
 | [`ARCHITECTURE_OVERVIEW.md`](ARCHITECTURE_OVERVIEW.md) | Full system architecture including the listener and smart contract layers |
 | [`SYSTEM_ARCHITECTURE.md`](SYSTEM_ARCHITECTURE.md) | Mermaid diagrams of all system layers |
 | [`BACKEND_ARCHITECTURE.md`](BACKEND_ARCHITECTURE.md) | Listener service internals |

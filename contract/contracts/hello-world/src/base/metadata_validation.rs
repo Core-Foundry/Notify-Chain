@@ -31,9 +31,9 @@ fn is_valid_ipfs_reference(value: &str) -> bool {
     let path = parts.next();
     let valid_cid = (cid.len() == 46
         && cid.starts_with("Qm")
-        && cid.as_bytes()[2..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() && *b != b'l' && *b != b'0' && *b != b'O' && *b != b'I'))
+        && cid.as_bytes()[2..].iter().all(|b| {
+            b.is_ascii_alphanumeric() && *b != b'l' && *b != b'0' && *b != b'O' && *b != b'I'
+        }))
         || (cid.len() >= 51
             && cid.len() <= 61
             && cid.starts_with('b')
@@ -48,14 +48,12 @@ fn is_valid_ipfs_reference(value: &str) -> bool {
         Some(path) => {
             !path.is_empty()
                 && !path.contains("..")
-                && path
-                    .split('/')
-                    .all(|segment| {
-                        !segment.is_empty()
-                            && segment
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-                    })
+                && path.split('/').all(|segment| {
+                    !segment.is_empty()
+                        && segment
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                })
         }
     }
 }
@@ -74,7 +72,9 @@ fn is_valid_external_reference(value: &str) -> bool {
     if value.is_empty()
         || value.len() > MAX_METADATA_STRING_LENGTH as usize
         || value.contains("..")
-        || value.chars().any(|c| c.is_whitespace() || matches!(c, '?' | '@' | '#'))
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '?' | '@' | '#'))
     {
         return false;
     }
@@ -126,7 +126,9 @@ pub fn validate_metadata(metadata: &NotificationMetadata) -> Result<(), Error> {
         if uri.len() > MAX_METADATA_STRING_LENGTH {
             return Err(Error::InvalidInput);
         }
-        let bytes = uri.to_bytes().to_buffer::<{ MAX_METADATA_STRING_LENGTH as usize }>();
+        let bytes = uri
+            .to_bytes()
+            .to_buffer::<{ MAX_METADATA_STRING_LENGTH as usize }>();
         let value = core::str::from_utf8(bytes.as_slice()).map_err(|_| Error::InvalidInput)?;
         if !is_valid_external_reference(value) {
             return Err(Error::InvalidInput);
@@ -320,7 +322,9 @@ mod tests {
         assert!(is_valid_external_reference(
             "ipfs://QmYwAPJzv5CZsnAzt8auVZRnLXQ2rJxfp6tS6eQ9K5mXpZ"
         ));
-        assert!(is_valid_external_reference("ar://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        assert!(is_valid_external_reference(
+            "ar://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ));
         assert!(is_valid_external_reference(
             "https://arweave.net/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ));
@@ -336,7 +340,10 @@ mod tests {
             "http://169.254.169.254/latest/meta-data",
             "file:///etc/passwd",
         ] {
-            assert!(!is_valid_external_reference(reference), "accepted {reference}");
+            assert!(
+                !is_valid_external_reference(reference),
+                "accepted {reference}"
+            );
         }
 
         let env = soroban_sdk::Env::default();

@@ -5,6 +5,7 @@ import { ValidationError } from '../utils/validation';
 import { toPublicError, toInternalDiagnostic } from '../utils/safe-error-serializer';
 import { NotificationAmplificationError } from '../utils/notification-amplification-guard';
 import { redactString, redactValue } from '../utils/redact';
+import { DatabaseQueryTimeoutError } from '../database/database';
 
 export class ApiError extends Error {
   public readonly statusCode: number;
@@ -135,7 +136,6 @@ export function handleApiError(
     return;
   }
 
-  const message = error instanceof Error ? error.message : String(error);
   // Unhandled / unexpected error: log full internal detail but send a safe
   // generic message to the client (#1141).
   logger.error('Unhandled API error', {
@@ -143,9 +143,7 @@ export function handleApiError(
     ...toInternalDiagnostic(error, correlationId),
   });
   sendJson(res, 500, toPublicError(ErrorCode.INTERNAL_ERROR, correlationId));
-    correlationId,
-    error: redactValue(error),
-  });
+  const message = error instanceof Error ? error.message : String(error);
   const safeMessage = process.env.NODE_ENV === 'production' ? 'An unexpected error occurred' : redactString(message);
   sendErr(res, 500, safeMessage, ErrorCode.INTERNAL_ERROR, undefined, correlationId);
 }

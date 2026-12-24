@@ -2,6 +2,7 @@ import * as StellarSDK from '@stellar/stellar-sdk';
 import logger from '../utils/logger';
 import { RpcEndpointStatus } from '../types';
 import { redactRpcUrl, redactUrlsInText } from '../utils/rpc-url-redaction';
+import { detectRpcThrottle } from './rpc-throttle-controller';
 
 /**
  * Every endpoint reference that reaches a log line, status snapshot or error
@@ -25,6 +26,13 @@ export interface RpcManagerOptions {
    */
   failbackToPrimary?: boolean;
   serverFactory?: (url: string) => StellarSDK.rpc.Server;
+  /**
+   * Ceiling (ms) applied to any honoured Retry-After value when pacing a
+   * retry against the next endpoint within a single operation. The
+   * subscriber-level throttle controller applies its own, larger ceiling to
+   * full polling pauses. Defaults to 5000 ms.
+   */
+  rateLimitRetryCapMs?: number;
 }
 
 interface InternalEndpointState {
@@ -44,6 +52,10 @@ interface InternalEndpointState {
 export interface FailureEvaluation {
   isFailure: boolean;
   reason: string;
+  /** Present when the failure is a provider rate-limit response (#1255). */
+  isRateLimit?: boolean;
+  /** Retry-After honoured from the provider response, in ms, when parseable. */
+  retryAfterMs?: number | null;
 }
 
 /**
@@ -129,9 +141,14 @@ export function isRpcFailureCondition(error: unknown): FailureEvaluation {
 
   // 4. Rate limiting (HTTP 429 Too Many Requests)
   if (status === 429 || lowerMessage.includes('too many requests') || lowerMessage.includes('rate limit')) {
+    // Delegate header parsing to the shared throttle detector so the
+    // subscriber-level controller and this manager agree on Retry-After.
+    const throttle = detectRpcThrottle(error);
     return {
       isFailure: true,
       reason: 'RPC service rate limit exceeded (HTTP 429 / Rate Limited)',
+      isRateLimit: true,
+      retryAfterMs: throttle.retryAfterMs,
     };
   }
 
@@ -188,6 +205,9 @@ export function isRpcFailureCondition(error: unknown): FailureEvaluation {
   };
 }
 
+/** Base delay (ms) for the manager-level exponential retry pacing on throttles. */
+const RATE_LIMIT_RETRY_BASE_MS = 250;
+
 /**
  * Manages Stellar RPC endpoint pool with health tracking, failure condition detection,
  * automatic failover, and structured logging of endpoint switching.
@@ -200,6 +220,7 @@ export class StellarRpcManager {
   private requestTimeoutMs: number;
   private maxRetries: number;
   private failbackToPrimary: boolean;
+  private rateLimitRetryCapMs: number;
   private serverFactory: (url: string) => StellarSDK.rpc.Server;
 
   constructor(options: RpcManagerOptions) {
@@ -212,6 +233,7 @@ export class StellarRpcManager {
     this.failureThreshold = options.failureThreshold ?? 3;
     this.cooldownMs = options.cooldownMs ?? 60000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10000;
+    this.rateLimitRetryCapMs = options.rateLimitRetryCapMs ?? 5000;
     this.serverFactory =
       options.serverFactory ?? ((url: string) => new StellarSDK.rpc.Server(url));
 
@@ -587,6 +609,22 @@ export class StellarRpcManager {
 
         // If we have remaining attempts and fallback endpoints available, switch and retry
         if (attempt < totalAttemptsAllowed && this.endpoints.length > 1) {
+          // Rate-limit failures are paced before the next attempt (#1255):
+          // a provider-wide throttle would otherwise burn through every
+          // endpoint back-to-back and keep the limit enforced. Retry-After,
+          // when supplied, is honoured up to the per-operation cap; without
+          // it a short exponential schedule keeps retries polite.
+          const pacingMs = this.computeRetryPacingMs(attempt, evalResult);
+          if (pacingMs > 0) {
+            logger.debug('Stellar RPC pacing retry after rate-limit response', {
+              operation: operationName,
+              attempt,
+              pacingMs,
+              retryAfterMs: evalResult.retryAfterMs ?? null,
+            });
+            await this.delay(pacingMs);
+          }
+
           // If recordFailure didn't already switch (because threshold not reached yet),
           // switch immediately for this failed operation retry
           if (!failResult.switched) {
@@ -609,6 +647,31 @@ export class StellarRpcManager {
     throw new Error(
       `Stellar RPC operation "${operationName}" failed across ${errorsCollected.length} endpoint(s): ${failureSummary}`
     );
+  }
+
+  /**
+   * Delay applied between endpoint attempts when the previous attempt failed
+   * with a rate-limit response. Non-rate-limit failures retry immediately,
+   * preserving the existing fast-failover behaviour.
+   *
+   * Schedule: Retry-After honoured up to `rateLimitRetryCapMs`; otherwise
+   * `min(RATE_LIMIT_RETRY_BASE_MS * 2^(attempt-1), cap)` so successive
+   * throttled attempts grow politely but stay bounded by the cap.
+   */
+  private computeRetryPacingMs(
+    attempt: number,
+    evaluation: FailureEvaluation,
+  ): number {
+    if (!evaluation.isRateLimit) {
+      return 0;
+    }
+
+    if (evaluation.retryAfterMs !== null && evaluation.retryAfterMs !== undefined) {
+      return Math.max(0, Math.min(evaluation.retryAfterMs, this.rateLimitRetryCapMs));
+    }
+
+    const exponential = RATE_LIMIT_RETRY_BASE_MS * Math.pow(2, Math.max(0, attempt - 1));
+    return Math.min(exponential, this.rateLimitRetryCapMs);
   }
 
   /**
@@ -636,6 +699,15 @@ export class StellarRpcManager {
         }
       }),
     ]);
+  }
+
+  private delay(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      if (timer && typeof (timer as any).unref === 'function') {
+        (timer as any).unref();
+      }
+    });
   }
 
   /**

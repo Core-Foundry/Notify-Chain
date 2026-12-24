@@ -175,6 +175,8 @@ export interface SchedulerConfig {
   concurrency: number;
   timingBufferMs: number;
   recoveryPolicy: 'EXECUTE' | 'EXPIRE' | 'REQUIRE_INTERVENTION';
+  missedSchedulePolicy?: 'execute' | 'expire' | 'intervene';
+  maxSchedulingHorizonMs?: number | null;
 }
 
 export interface EventQueueConfig {
@@ -337,6 +339,30 @@ export interface RpcRateLimitConfig {
   burstSize: number;
   /** Delay in ms to apply when throttled (default: 1000). */
   throttleDelayMs: number;
+  /**
+   * Adaptive provider-throttle handling (#1255): detect HTTP 429 /
+   * provider rate-limit responses, honour Retry-After, apply jittered
+   * exponential backoff, and widen the polling interval while throttling
+   * persists. Enabled unless `RPC_RATE_LIMIT_ADAPTIVE=false`.
+   */
+  adaptivePolling?: boolean;
+  /**
+   * Ceiling for the adaptive poll interval while a provider is throttling
+   * (`RPC_RATE_LIMIT_MAX_POLL_INTERVAL_MS`, default 300000 ms).
+   */
+  maxPollIntervalMs?: number;
+  /**
+   * Ceiling applied to any honoured Retry-After value
+   * (`RPC_RATE_LIMIT_RETRY_AFTER_MAX_MS`, default 60000 ms), so a
+   * misbehaving endpoint cannot stall ingestion indefinitely.
+   */
+  maxRetryAfterMs?: number;
+  /**
+   * Backoff parameters for throttle pauses. Validated by the shared
+   * `resolveRetryBackoffConfig`; defaults to 1s initial, multiplier 2,
+   * 60s cap, jitter enabled.
+   */
+  backoff?: PartialRetryBackoffConfig;
 }
 
 /** Configuration for fallback RPC endpoints and automatic failover. */

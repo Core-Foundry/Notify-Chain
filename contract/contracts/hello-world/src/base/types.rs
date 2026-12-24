@@ -33,7 +33,7 @@ pub const CURRENT_NOTIFICATION_VERSION: u32 = 1;
 pub struct AutoShareDetails {
     /// Unique group identifier.
     pub id: BytesN<32>,
-    /// Address that created and administers this group.
+    /// Address that currently administers this group (initially its creator).
     pub creator: Address,
     /// Default notification priority for events emitted by this group.
     pub priority: NotificationPriority,
@@ -107,6 +107,12 @@ pub struct ScheduledNotification {
     pub title: String,
     /// Protocol version of this notification payload (see [`CURRENT_NOTIFICATION_VERSION`]).
     pub version: u32,
+    /// Functional category for TaskBounty records.  `OptTaskCategory::None` on
+    /// existing notifications and on scheduling calls that do not supply a category.
+    /// Set via `set_task_category` or at scheduling time (Task 4).
+    pub task_category: OptTaskCategory,
+    /// Current revision counter for this submission (Task 2).
+    pub revision: u32,
 }
 
 /// Mutable descriptive metadata for an AutoShare group (notification channel).
@@ -228,6 +234,100 @@ pub struct NotificationTemplate {
     pub updated_at: Option<u64>,
 }
 
+// ============================================================================
+// Group Membership Invitations
+// ============================================================================
+
+/// An outstanding invitation to join an AutoShare group.
+///
+/// Invitations carry an absolute ledger timestamp (`expires_at`) after which
+/// they can no longer be accepted. `accept_invitation` compares the stored
+/// timestamp against `env.ledger().timestamp()` via [`crate::base::clock`]
+/// and rejects expired invitations with [`crate::base::errors::Error::InvitationExpired`].
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Invitation {
+    /// Unique invitation identifier.
+    pub id: BytesN<32>,
+    /// Group the invitee would join on acceptance.
+    pub group_id: BytesN<32>,
+    /// Address that issued the invitation (the group creator).
+    pub creator: Address,
+    /// Address being invited.
+    pub invitee: Address,
+    /// Payout percentage assigned to the invitee upon acceptance. The sum of
+    /// all member percentages (including this one) must equal 100.
+    pub percentage: u32,
+    /// Ledger timestamp (seconds) at or after which the invitation is expired.
+    pub expires_at: u64,
+    /// Ledger timestamp (seconds) when the invitation was created.
+    pub created_at: u64,
+}
+
+// ============================================================================
+// Submission Review Tracking
+// ============================================================================
+
+/// Explicit review state of a contributor submission against a bounty task.
+///
+/// Values are fixed-width integers so they serialise compactly on chain and
+/// can be matched exactly by off-chain indexers.
+#[contracttype]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReviewStatus {
+    /// Submitted and awaiting review (initial state of every submission).
+    Pending = 0,
+    /// A reviewer has opened the submission for review.
+    UnderReview = 1,
+    /// Review finished with acceptance (terminal state).
+    Approved = 2,
+    /// Review finished with rejection (terminal state).
+    Rejected = 3,
+}
+
+/// A contributor submission record for a bounty task, with its review status.
+///
+/// The task owner (the creator of the referenced scheduled notification) is
+/// the only account authorized to advance `status`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubmissionRecord {
+    /// Unique submission identifier.
+    pub id: BytesN<32>,
+    /// Identifier of the bounty task (scheduled notification) submitted against.
+    pub task_id: BytesN<32>,
+    /// Address that created the submission.
+    pub submitter: Address,
+    /// Current review status of the submission.
+    pub status: ReviewStatus,
+    /// Ledger timestamp (seconds) when the submission was created.
+    pub created_at: u64,
+    /// Ledger timestamp (seconds) when the review status last changed.
+    pub updated_at: u64,
+}
+
+// ============================================================================
+// Task Metadata
+// ============================================================================
+
+/// Mutable descriptive metadata for a bounty task (scheduled notification).
+///
+/// Stored separately from [`ScheduledNotification`] so metadata corrections
+/// never touch immutable task properties such as its identifier, creator,
+/// priority, deadlines, or delivery/revocation state.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskMetadata {
+    /// Task (scheduled notification) identifier this metadata belongs to.
+    pub task_id: BytesN<32>,
+    /// Corrected task description.
+    pub description: String,
+    /// Optional supporting key-value metadata (validated before storage).
+    pub custom_fields: Map<String, String>,
+    /// Ledger timestamp of the last metadata update (`0` when never set).
+    pub updated_at: u64,
+}
+
 /// Read-only grouped view of related contract configuration and state (issue #1201).
 ///
 /// All fields are returned by `get_state_snapshot` in a single call so off-chain
@@ -265,4 +365,186 @@ pub struct NotificationLimits {
     pub min_expiration_seconds: u64,
     /// Maximum number of notifications in a batch operation
     pub max_batch_size: u32,
+}
+
+// ============================================================================
+// Task 1 — Contributor Deadline Extension Requests
+// ============================================================================
+
+/// Status of a contributor's deadline extension request.
+///
+/// Only `Pending` requests may be decided; once a decision is recorded the
+/// status is immutable.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExtensionStatus {
+    /// Request has been submitted and is awaiting the owner's decision.
+    Pending = 0,
+    /// The task owner approved the request; the deadline has been updated.
+    Approved = 1,
+    /// The task owner rejected the request; the deadline is unchanged.
+    Rejected = 2,
+}
+
+/// A contributor's request for a deadline extension on a TaskBounty record.
+///
+/// Stored under `DataKey::ExtensionRequest(task_id, requester)` so each
+/// contributor can hold at most one active request per task.
+///
+/// # Field ordering (storage optimisation)
+///
+/// Fixed-width fields precede variable-length ones:
+/// 1. Identity — `task_id` (BytesN<32>), `requester` (Address)
+/// 2. Timestamps — `proposed_deadline`, `requested_at` (u64 each)
+/// 3. Status — `status` (enum, small discriminant)
+/// 4. Variable — `reason` (Option<String>)
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtensionRequest {
+    /// The TaskBounty (notification) identifier this request belongs to.
+    pub task_id: BytesN<32>,
+    /// Contributor who submitted the request.
+    pub requester: Address,
+    /// The proposed new deadline (absolute ledger timestamp in seconds).
+    pub proposed_deadline: u64,
+    /// Ledger timestamp when the request was submitted.
+    pub requested_at: u64,
+    /// Current lifecycle status of the request.
+    pub status: ExtensionStatus,
+    /// Optional free-text reason provided by the contributor.
+    pub reason: Option<String>,
+}
+
+// ============================================================================
+// Task 2 — Submission Revision History
+// ============================================================================
+
+/// A single historical revision snapshot for a submission.
+///
+/// Each time a contributor calls `revise_submission`, the previous content
+/// is preserved here before the active record is overwritten.  Records are
+/// keyed by `DataKey::RevisionRecord(submission_id, revision_number)`.
+///
+/// # Field ordering (storage optimisation)
+///
+/// Fixed-width fields before variable-length ones:
+/// 1. Identity — `submission_id` (BytesN<32>)
+/// 2. Scalars  — `revision` (u32), `recorded_at` (u64)
+/// 3. Variable — `content_snapshot` (String)
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevisionRecord {
+    /// The submission identifier this revision belongs to.
+    pub submission_id: BytesN<32>,
+    /// The revision number *before* this snapshot was taken (1-based; 0 means
+    /// the original pre-revision state).
+    pub revision: u32,
+    /// Ledger timestamp when this snapshot was recorded.
+    pub recorded_at: u64,
+    /// Content/payload snapshot at this revision point.
+    pub content_snapshot: String,
+}
+
+// ============================================================================
+// Task 3 — Member Role Classifications
+// ============================================================================
+
+/// Role assigned to a member within an AutoShare group.
+///
+/// `Admin` members can manage group settings and promote / demote other
+/// members.  `Member` is the default role given on group creation or when a
+/// new member is added without an explicit role.
+///
+/// # Discriminant values
+/// Fixed integers ensure stable XDR serialisation across deployments.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemberRole {
+    /// Ordinary member — can receive notifications but cannot administer
+    /// the group.
+    Member = 0,
+    /// Administrator — full group management rights.
+    Admin = 1,
+}
+
+// ============================================================================
+// Task 4 — Task Category Identifiers
+// ============================================================================
+
+/// Functional category for a TaskBounty record.
+///
+/// Each variant corresponds to a normalised slug that off-chain consumers use
+/// to route, filter, and display tasks.  The slug is surfaced in the
+/// `TaskCategoryAssigned` event's `task_category_slug` field.
+///
+/// # Supported categories and their slugs
+///
+/// | Variant        | Slug           | Description                              |
+/// |----------------|----------------|------------------------------------------|
+/// | `BugFix`       | `"bug_fix"`    | Defect fixes in existing code/systems.   |
+/// | `Feature`      | `"feature"`    | New feature development.                 |
+/// | `Documentation`| `"docs"`       | Writing or improving documentation.      |
+/// | `Security`     | `"security"`   | Security audits, patches, or hardening.  |
+/// | `Testing`      | `"testing"`    | Test-writing, coverage improvement.      |
+/// | `Maintenance`  | `"maintenance"`| Refactors, dependency updates, clean-up. |
+/// | `Design`       | `"design"`     | UI/UX design work.                       |
+/// | `Research`     | `"research"`   | Investigation, analysis, or PoC work.    |
+/// | `Other`        | `"other"`      | Catch-all for tasks that fit no other    |
+/// |                |                | category.                                |
+///
+/// Callers supply a `TaskCategory` value; the contract rejects unrecognised
+/// variants at compile time (the enum is exhaustive) and surfaces the slug in
+/// events.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskCategory {
+    /// Defect fixes in existing code or systems. Slug: `"bug_fix"`.
+    BugFix = 0,
+    /// New feature development. Slug: `"feature"`.
+    Feature = 1,
+    /// Documentation writing or improvement. Slug: `"docs"`.
+    Documentation = 2,
+    /// Security audits, patches, or hardening. Slug: `"security"`.
+    Security = 3,
+    /// Test-writing and coverage improvement. Slug: `"testing"`.
+    Testing = 4,
+    /// Refactors, dependency updates, and clean-up. Slug: `"maintenance"`.
+    Maintenance = 5,
+    /// UI/UX design work. Slug: `"design"`.
+    Design = 6,
+    /// Investigation, analysis, or proof-of-concept work. Slug: `"research"`.
+    Research = 7,
+    /// Catch-all for tasks that fit no other category. Slug: `"other"`.
+    Other = 8,
+}
+
+/// Optional task category — a `#[contracttype]`-compatible wrapper for
+/// `Option<TaskCategory>`.  Soroban's XDR codec cannot encode bare `Option<T>`
+/// for custom types; this enum gives it a stable discriminant.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OptTaskCategory {
+    /// No category has been assigned.
+    None = 0,
+    /// A category has been assigned.
+    Some(TaskCategory),
+}
+    /// Returns the canonical slug string for this category.
+    ///
+    /// Slugs are stable identifiers surfaced in `TaskCategoryAssigned` events
+    /// and in `get_task_category`.  Off-chain consumers should index on the
+    /// slug, not the discriminant integer.
+    pub fn slug(self) -> &'static str {
+        match self {
+            TaskCategory::BugFix => "bug_fix",
+            TaskCategory::Feature => "feature",
+            TaskCategory::Documentation => "docs",
+            TaskCategory::Security => "security",
+            TaskCategory::Testing => "testing",
+            TaskCategory::Maintenance => "maintenance",
+            TaskCategory::Design => "design",
+            TaskCategory::Research => "research",
+            TaskCategory::Other => "other",
+        }
+    }
 }

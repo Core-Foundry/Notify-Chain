@@ -2,6 +2,8 @@ import { DisplayEvent } from '../types/display-event';
 import { RegistryEventInput } from '../types/registry-event-input';
 import { formatScValArray, formatScValValue } from '../utils/scval-format';
 import logger from '../utils/logger';
+import { DEFAULT_EVENT_SORT, sortEventRecords, type EventSortOptions } from '../utils/event-query-sort';
+import { buildEventSourceMetadata, type EventSourceMetadata } from '../services/event-source-metadata';
 
 const DEFAULT_MAX_EVENTS = 10000;
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -90,6 +92,13 @@ export class EventRegistry {
     const topic = formatScValArray(input.topic);
     const value = formatScValValue(input.value);
     const eventName = input.eventName ?? topic[0] ?? null;
+    const sourceMetadata: EventSourceMetadata =
+      input.sourceMetadata ?? buildEventSourceMetadata({
+        network: null,
+        contract: input.contractAddress,
+        ledger: input.ledger,
+        ingestionPath: null,
+      });
     const displayEvent: DisplayEvent = {
       eventId: input.eventId,
       contractAddress: input.contractAddress,
@@ -113,6 +122,12 @@ export class EventRegistry {
         txHash: input.txHash,
       },
       txMetadata: input.txMetadata,
+      provenance: input.provenance,
+      sourceMetadata,
+      ...(input.transformedPayload !== undefined
+        ? { transformedPayload: input.transformedPayload }
+        : {}),
+      ...(input.transformation !== undefined ? { transformation: input.transformation } : {}),
     };
 
     this.events.set(eventKey, displayEvent);
@@ -143,15 +158,36 @@ export class EventRegistry {
     const startIndex =
       limit === undefined ? 0 : Math.max(0, endIndex - Math.max(0, limit));
     return events.slice(startIndex, endIndex);
+  getEvents(limit?: number, sortOptions: EventSortOptions = DEFAULT_EVENT_SORT): DisplayEvent[] {
+    const events = sortEventRecords(Array.from(this.events.values()), sortOptions);
+    if (limit === undefined || limit >= events.length) {
+      return events;
+    }
+    return events.slice(0, limit);
+  }
+
+  /**
+   * Returns all events in the registry.
+   * Used by services that need to filter or search across all events.
+   */
+  listAll(): DisplayEvent[] {
+    return Array.from(this.events.values());
   }
 
   /**
    * Returns all events whose ledger number falls within [startLedger, endLedger] (inclusive).
    * The caller is responsible for validating the range before calling this method.
    */
-  getEventsByLedgerRange(startLedger: number, endLedger: number): DisplayEvent[] {
-    return Array.from(this.events.values()).filter(
-      (event) => event.ledger >= startLedger && event.ledger <= endLedger,
+  getEventsByLedgerRange(
+    startLedger: number,
+    endLedger: number,
+    sortOptions: EventSortOptions = DEFAULT_EVENT_SORT,
+  ): DisplayEvent[] {
+    return sortEventRecords(
+      Array.from(this.events.values()).filter(
+        (event) => event.ledger >= startLedger && event.ledger <= endLedger,
+      ),
+      sortOptions,
     );
   }
 
@@ -172,6 +208,19 @@ export class EventRegistry {
 
   has(eventId: string, contractAddress: string): boolean {
     return this.events.has(this.getEventKey(eventId, contractAddress));
+  }
+
+  /**
+   * Internal lookup for processing provenance associated with a stored event.
+   * Returns an independent copy to keep the registry record immutable.
+   */
+  getProvenance(eventId: string, contractAddress: string): DisplayEvent['provenance'] {
+    const event = this.events.get(this.getEventKey(eventId, contractAddress));
+    if (!event?.provenance) return undefined;
+    return {
+      origin: { ...event.provenance.origin },
+      stages: [...event.provenance.stages],
+    };
   }
 
   /**
