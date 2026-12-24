@@ -803,6 +803,8 @@ export class EventSubscriber {
       }
     }
 
+    timer.end('persistence');
+
     // Enrich the event with blockchain transaction metadata. The resolver is
     // best-effort: a failed/timed-out lookup degrades the metadata status but
     // never blocks processing of the (still valid) event.
@@ -819,6 +821,7 @@ export class EventSubscriber {
       });
     }
 
+    timer.start('persistence');
     const transformation = eventTransformationProfiles.transform(
       {
         eventId: normalized.event.eventId,

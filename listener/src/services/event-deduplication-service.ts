@@ -470,6 +470,7 @@ export class EventDeduplicationService {
           last_redetected_at = CURRENT_TIMESTAMP,
           status = excluded.status,
           ledger_number = excluded.ledger_number,
+          tx_hash = COALESCE(excluded.tx_hash, processed_events.tx_hash),
           tx_metadata = COALESCE(excluded.tx_metadata, processed_events.tx_metadata),
           metadata_status = COALESCE(excluded.metadata_status, processed_events.metadata_status)
         RETURNING reorg_detection_count

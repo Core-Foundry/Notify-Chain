@@ -102,6 +102,7 @@ async function main() {
     logger.info('Initializing database');
     const db = await initializeDatabase(config.databasePath);
 
+    deduplicationService = new EventDeduplicationService(db, { network: config.stellarNetwork });
     deduplicationService = new EventDeduplicationService(db, {
       network: config.stellarNetwork,
     });
