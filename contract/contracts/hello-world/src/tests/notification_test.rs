@@ -575,8 +575,12 @@ fn test_confirm_delivery_is_idempotent_for_repeated_requests() {
     // Repeating the exact same request must not create a duplicate delivery
     // nor mutate the persisted archive state. Duplicates surface as a terminal
     // `NotificationDelivered`/`NotFound` that callers treat as success.
-    assert!(client.try_confirm_notification_delivery(&id, &creator).is_err());
-    assert!(client.try_confirm_notification_delivery(&id, &creator).is_err());
+    assert!(client
+        .try_confirm_notification_delivery(&id, &creator)
+        .is_err());
+    assert!(client
+        .try_confirm_notification_delivery(&id, &creator)
+        .is_err());
     let after_repeats = client.get_archived_notification(&id);
 
     assert_eq!(
@@ -615,7 +619,9 @@ fn test_delivery_idempotency_state_is_persisted() {
     );
 
     // A repeated request after the persisted state must still be a no-op.
-    assert!(client.try_confirm_notification_delivery(&id, &creator).is_err());
+    assert!(client
+        .try_confirm_notification_delivery(&id, &creator)
+        .is_err());
     let after_repeat = client.get_archived_notification(&id);
     assert_eq!(
         first_read, after_repeat,
@@ -827,7 +833,10 @@ fn test_schedule_notification_stores_assigned_priority() {
         );
 
         let stored = client.get_notification(&id);
-        assert_eq!(stored.priority, priority, "stored priority must match what was assigned at scheduling time");
+        assert_eq!(
+            stored.priority, priority,
+            "stored priority must match what was assigned at scheduling time"
+        );
     }
 }
 
@@ -848,7 +857,8 @@ fn test_schedule_notification_event_carries_assigned_priority() {
 
     let topics = topics_of(&test_env.env, "notification_scheduled").expect("event must be emitted");
     // [0] name, [1] creator, [2] category, [3] priority.
-    let priority = NotificationPriority::try_from_val(&test_env.env, &topics.get(3).unwrap()).unwrap();
+    let priority =
+        NotificationPriority::try_from_val(&test_env.env, &topics.get(3).unwrap()).unwrap();
     assert_eq!(priority, NotificationPriority::High);
 }
 

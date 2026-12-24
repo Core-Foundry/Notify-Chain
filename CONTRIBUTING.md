@@ -17,6 +17,8 @@ Welcome, and thanks for your interest in contributing. This document is your sta
 | [`CONTRIBUTOR_DEVELOPMENT_WORKFLOW_GUIDE.md`](CONTRIBUTOR_DEVELOPMENT_WORKFLOW_GUIDE.md) | End-to-end workflow reference |
 | [`CONTRIBUTOR_ARCHITECTURE_DEEP_DIVE.md`](CONTRIBUTOR_ARCHITECTURE_DEEP_DIVE.md) | System architecture and component internals |
 | [`ARCHITECTURE_OVERVIEW.md`](ARCHITECTURE_OVERVIEW.md) | High-level architecture walkthrough |
+| [`docs/CONTRACT_STORAGE_REFERENCE.md`](docs/CONTRACT_STORAGE_REFERENCE.md) | Soroban storage keys, lifecycles, examples, and compatibility |
+| [`docs/SOROBAN_EVENT_INTEGRATION_CHECKLIST.md`](docs/SOROBAN_EVENT_INTEGRATION_CHECKLIST.md) | PR checklist for contract/listener/dashboard event integration |
 
 ---
 

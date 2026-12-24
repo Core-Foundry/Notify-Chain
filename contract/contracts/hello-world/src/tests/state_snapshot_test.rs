@@ -22,7 +22,10 @@ fn snapshot_has_documented_defaults_before_initialization() {
     assert_eq!(snapshot.pending_owner, None);
     assert!(!snapshot.paused);
     assert_eq!(snapshot.schema_version, 0);
-    assert_eq!(snapshot.notification_version, crate::base::types::CURRENT_NOTIFICATION_VERSION);
+    assert_eq!(
+        snapshot.notification_version,
+        crate::base::types::CURRENT_NOTIFICATION_VERSION
+    );
     assert_eq!(snapshot.limits.max_payload_size, 10_000);
     assert_eq!(snapshot.limits.max_expiration_seconds, 365 * 24 * 60 * 60);
     assert_eq!(snapshot.limits.min_expiration_seconds, 60);

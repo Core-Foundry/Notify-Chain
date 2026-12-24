@@ -3,6 +3,8 @@ import { RegistryEventInput } from '../types/registry-event-input';
 import { formatScValArray, formatScValValue } from '../utils/scval-format';
 import logger from '../utils/logger';
 import { CURRENT_EVENT_METADATA_VERSION } from '../utils/event-metadata-mapping';
+import { DEFAULT_EVENT_SORT, sortEventRecords, type EventSortOptions } from '../utils/event-query-sort';
+import { buildEventSourceMetadata, type EventSourceMetadata } from '../services/event-source-metadata';
 
 const DEFAULT_MAX_EVENTS = 10000;
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -93,6 +95,13 @@ export class EventRegistry {
     const topic = formatScValArray(input.topic);
     const value = formatScValValue(input.value);
     const eventName = input.eventName ?? topic[0] ?? null;
+    const sourceMetadata: EventSourceMetadata =
+      input.sourceMetadata ?? buildEventSourceMetadata({
+        network: null,
+        contract: input.contractAddress,
+        ledger: input.ledger,
+        ingestionPath: null,
+      });
     const displayEvent: DisplayEvent = {
       eventId: input.eventId,
       contractAddress: input.contractAddress,
@@ -122,6 +131,12 @@ export class EventRegistry {
         (input.txMetadata === undefined ? undefined : CURRENT_EVENT_METADATA_VERSION),
       rawTxMetadata:
         input.rawTxMetadata !== undefined ? input.rawTxMetadata : input.txMetadata,
+      provenance: input.provenance,
+      sourceMetadata,
+      ...(input.transformedPayload !== undefined
+        ? { transformedPayload: input.transformedPayload }
+        : {}),
+      ...(input.transformation !== undefined ? { transformation: input.transformation } : {}),
     };
 
     this.events.set(eventKey, displayEvent);
@@ -150,10 +165,26 @@ export class EventRegistry {
     const events = Array.from(this.events.values()).filter(
       (event) => network === undefined || event.network === network.trim().toLowerCase(),
     );
+  getEvents(limit?: number, offset: number = 0): DisplayEvent[] {
+    const events = Array.from(this.events.values());
+    const endIndex = Math.max(0, events.length - Math.max(0, offset));
+    const startIndex =
+      limit === undefined ? 0 : Math.max(0, endIndex - Math.max(0, limit));
+    return events.slice(startIndex, endIndex);
+  getEvents(limit?: number, sortOptions: EventSortOptions = DEFAULT_EVENT_SORT): DisplayEvent[] {
+    const events = sortEventRecords(Array.from(this.events.values()), sortOptions);
     if (limit === undefined || limit >= events.length) {
       return events;
     }
-    return events.slice(events.length - limit);
+    return events.slice(0, limit);
+  }
+
+  /**
+   * Returns all events in the registry.
+   * Used by services that need to filter or search across all events.
+   */
+  listAll(): DisplayEvent[] {
+    return Array.from(this.events.values());
   }
 
   /**
@@ -166,6 +197,16 @@ export class EventRegistry {
         event.ledger >= startLedger &&
         event.ledger <= endLedger &&
         (network === undefined || event.network === network.trim().toLowerCase()),
+  getEventsByLedgerRange(
+    startLedger: number,
+    endLedger: number,
+    sortOptions: EventSortOptions = DEFAULT_EVENT_SORT,
+  ): DisplayEvent[] {
+    return sortEventRecords(
+      Array.from(this.events.values()).filter(
+        (event) => event.ledger >= startLedger && event.ledger <= endLedger,
+      ),
+      sortOptions,
     );
   }
 
@@ -219,6 +260,19 @@ export class EventRegistry {
     return Array.from(this.events.values()).some(
       (event) => event.eventId === eventId && event.contractAddress === contractAddress,
     );
+  }
+
+  /**
+   * Internal lookup for processing provenance associated with a stored event.
+   * Returns an independent copy to keep the registry record immutable.
+   */
+  getProvenance(eventId: string, contractAddress: string): DisplayEvent['provenance'] {
+    const event = this.events.get(this.getEventKey(eventId, contractAddress));
+    if (!event?.provenance) return undefined;
+    return {
+      origin: { ...event.provenance.origin },
+      stages: [...event.provenance.stages],
+    };
   }
 
   /**

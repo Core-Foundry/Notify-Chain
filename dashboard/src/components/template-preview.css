@@ -1,0 +1,45 @@
+
+/* Template Preview Editor */
+.template-preview-editor {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.template-preview-editor__controls,
+.template-preview-editor__preview {
+  min-width: 0;
+}
+.template-preview-editor__title {
+  margin: 0 0 12px 0;
+}
+.template-preview-editor__label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  margin: 10px 0 4px;
+}
+.template-preview-editor__input,
+.template-preview-editor__textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  font: inherit;
+  background: #fff;
+}
+.template-preview-editor__textarea--mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.template-preview--discord .template-preview__body {
+  background: #f6f7fb;
+  border-left: 4px solid #5865f2;
+  padding: 12px;
+}
+@media (max-width: 900px) {
+  .template-preview-editor {
+    grid-template-columns: 1fr;
+  }
+}

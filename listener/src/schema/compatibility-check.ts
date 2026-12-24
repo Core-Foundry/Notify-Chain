@@ -15,12 +15,34 @@ export interface ContractEventSchema {
   name: string;
   topics: EventFieldSchema[];
   dataFields: EventFieldSchema[];
+  schemaId?: string;
+  schemaVersion?: string;
 }
 
 export interface OffConsumerEventSchema {
   eventName: string;
   expectedTopics: EventFieldSchema[];
   expectedFields: EventFieldSchema[];
+  schemaId?: string;
+  schemaVersion?: string;
+}
+
+/**
+ * Default schema identifier/version used for legacy events that do not
+ * declare an explicit schema identifier. This provides a defined
+ * compatibility path for existing event consumers.
+ */
+export const DEFAULT_EVENT_SCHEMA_ID = 'v1';
+export const DEFAULT_EVENT_SCHEMA_VERSION = '1';
+
+function normalizeSchemaIdentifier(value: string | undefined): string {
+  const trimmed = (value ?? '').trim();
+  return trimmed || DEFAULT_EVENT_SCHEMA_ID;
+}
+
+function normalizeSchemaVersion(value: string | undefined): string {
+  const trimmed = (value ?? '').trim();
+  return trimmed || DEFAULT_EVENT_SCHEMA_VERSION;
 }
 
 export interface OffConsumerSchema {
@@ -44,6 +66,17 @@ export function extractContractEvents(eventsFilePath: string): Map<string, Contr
     const topics: EventFieldSchema[] = [];
     const dataFields: EventFieldSchema[] = [];
     let nextFieldIsTopic = false;
+    let schemaId: string | undefined;
+    let schemaVersion: string | undefined;
+
+    const attributeMatch = match[0].match(/#\[contractevent([^\]]*)\]/);
+    if (attributeMatch) {
+      const attributes = attributeMatch[1];
+      const schemaIdMatch = attributes.match(/schema_id\s*=\s*"([^"]*)"/);
+      if (schemaIdMatch) schemaId = schemaIdMatch[1];
+      const schemaVersionMatch = attributes.match(/schema_version\s*=\s*"([^"]*)"/);
+      if (schemaVersionMatch) schemaVersion = schemaVersionMatch[1];
+    }
 
     for (const line of fieldsSection.split(/\r?\n/)) {
       const fieldLine = line.trim();
@@ -63,7 +96,13 @@ export function extractContractEvents(eventsFilePath: string): Map<string, Contr
     }
 
     if (events.has(eventName)) throw new Error(`Duplicate contract event '${eventName}'`);
-    events.set(eventName, { name: eventName, topics, dataFields });
+    events.set(eventName, {
+      name: eventName,
+      topics,
+      dataFields,
+      ...(schemaId !== undefined ? { schemaId } : {}),
+      ...(schemaVersion !== undefined ? { schemaVersion } : {}),
+    });
   }
 
   return events;
@@ -79,9 +118,12 @@ function isEventFieldSchema(value: unknown): value is EventFieldSchema {
 function isConsumerEventSchema(value: unknown): value is OffConsumerEventSchema {
   if (typeof value !== 'object' || value === null) return false;
   const event = value as OffConsumerEventSchema;
+  const validIdentifier = (field: unknown): boolean =>
+    field === undefined || (typeof field === 'string' && !!field.trim());
   return typeof event.eventName === 'string' && !!event.eventName.trim() &&
     Array.isArray(event.expectedTopics) && event.expectedTopics.every(isEventFieldSchema) &&
-    Array.isArray(event.expectedFields) && event.expectedFields.every(isEventFieldSchema);
+    Array.isArray(event.expectedFields) && event.expectedFields.every(isEventFieldSchema) &&
+    validIdentifier(event.schemaId) && validIdentifier(event.schemaVersion);
 }
 
 export function loadConsumerSchema(schemaFilePath: string): OffConsumerSchema {
@@ -141,6 +183,27 @@ export function checkEventCompatibility(
   contractEvent: ContractEventSchema,
   consumerEvent: OffConsumerEventSchema
 ): CompatibilityResult {
+  const breakingChanges: string[] = [];
+  const safeAdditions: string[] = [];
+
+  // Schema identifier/version act as a version discriminator. Legacy events
+  // without an explicit identifier are checked against the default v1 schema.
+  const contractSchemaId = normalizeSchemaIdentifier(contractEvent.schemaId);
+  const consumerSchemaId = normalizeSchemaIdentifier(consumerEvent.schemaId);
+  const contractSchemaVersion = normalizeSchemaVersion(contractEvent.schemaVersion);
+  const consumerSchemaVersion = normalizeSchemaVersion(consumerEvent.schemaVersion);
+
+  if (contractSchemaId !== consumerSchemaId) {
+    breakingChanges.push(
+      `Breaking: Contract event '${contractEvent.name}' schema identifier changed from '${consumerSchemaId}' to '${contractSchemaId}'`
+    );
+  }
+  if (contractSchemaVersion !== consumerSchemaVersion) {
+    breakingChanges.push(
+      `Breaking: Contract event '${contractEvent.name}' schema version changed from '${consumerSchemaVersion}' to '${contractSchemaVersion}'`
+    );
+  }
+
   const topics = compareFields(
     contractEvent,
     contractEvent.topics,
@@ -153,10 +216,13 @@ export function checkEventCompatibility(
     consumerEvent.expectedFields,
     'data field'
   );
+  breakingChanges.push(...topics.breakingChanges, ...fields.breakingChanges);
+  safeAdditions.push(...topics.safeAdditions, ...fields.safeAdditions);
+
   return {
-    compatible: topics.compatible && fields.compatible,
-    breakingChanges: [...topics.breakingChanges, ...fields.breakingChanges],
-    safeAdditions: [...topics.safeAdditions, ...fields.safeAdditions],
+    compatible: breakingChanges.length === 0,
+    breakingChanges,
+    safeAdditions,
   };
 }
 

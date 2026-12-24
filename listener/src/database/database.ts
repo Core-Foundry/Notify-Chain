@@ -39,8 +39,6 @@ export class Database {
   private readonly maxReconnectAttempts: number;
   private readonly reconnectBaseDelayMs: number;
   private readonly queryTimeoutMs: number;
-  private readonly transactionContext = new AsyncLocalStorage<symbol>();
-  private activeTransactionToken: symbol | null = null;
   private operationQueue: Promise<void> = Promise.resolve();
   /** True while a transaction is open; recovery never fires mid-transaction. */
   private inTransaction: boolean = false;
@@ -49,8 +47,6 @@ export class Database {
    * calls become SAVEPOINTs instead of an illegal second BEGIN (issue #1121).
    */
   private readonly transactionContext = new AsyncLocalStorage<{ depth: number }>();
-  /** Serialises top-level transactions on the single shared connection. */
-  private transactionQueue: Promise<void> = Promise.resolve();
   private savepointCounter = 0;
 
   constructor(dbPath: string = './data/notifications.db', recovery: DatabaseRecoveryOptions = {}) {
@@ -64,8 +60,10 @@ export class Database {
   }
 
   private async withOperationLock<T>(operation: () => Promise<T>): Promise<T> {
-    const transactionToken = this.transactionContext.getStore();
-    if (transactionToken && transactionToken === this.activeTransactionToken) {
+    // Operations issued from inside an open transaction (including nested
+    // savepoint transactions) already run under the top-level transaction's
+    // operation lock; acquiring it again would deadlock on the same connection.
+    if (this.transactionContext.getStore()) {
       return operation();
     }
 
@@ -342,18 +340,12 @@ export class Database {
     { id: '006-scheduled-notifications-next-retry-at', sql: 'ALTER TABLE scheduled_notifications ADD COLUMN next_retry_at DATETIME' },
     { id: '006-scheduled-notifications-version', sql: 'ALTER TABLE scheduled_notifications ADD COLUMN version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1)' },
     { id: '006-scheduled-notifications-recovery-state', sql: "ALTER TABLE scheduled_notifications ADD COLUMN recovery_state TEXT CHECK (recovery_state IS NULL OR recovery_state = 'AWAITING_INTERVENTION')" },
+    { id: '007-processed-events-tx-metadata', sql: 'ALTER TABLE processed_events ADD COLUMN tx_metadata TEXT' },
+    { id: '007-processed-events-metadata-status', sql: 'ALTER TABLE processed_events ADD COLUMN metadata_status TEXT' },
+    { id: '008-processed-events-network', sql: "ALTER TABLE processed_events ADD COLUMN network TEXT NOT NULL DEFAULT 'unknown'" },
   ];
 
   private async applyIncrementalMigrations(): Promise<void> {
-    // Guard: skip migrations entirely if the scheduled_notifications table does
-    // not exist yet (fresh or older schema where it hasn't been created).
-    const table = await this.get<{ name: string }>(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_notifications'",
-    );
-    if (!table) {
-      return;
-    }
-
     await this.run(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         id TEXT PRIMARY KEY,
@@ -361,54 +353,39 @@ export class Database {
       )
     `);
 
+    const scheduledTable = await this.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_notifications'",
+    );
+    const processedEventsTable = await this.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'processed_events'",
+    );
+
     // Each additive migration is independent so a pre-existing column does not
     // prevent newer columns from being applied to an existing database.
     for (const migration of Database.INCREMENTAL_MIGRATIONS) {
+      const isScheduledMigration = migration.id.includes('scheduled-notifications');
+      const isProcessedEventsMigration = migration.id.includes('processed-events');
+      if (isScheduledMigration && !scheduledTable) continue;
+      if (isProcessedEventsMigration && !processedEventsTable) continue;
+
       const applied = await this.get<{ id: string }>(
         'SELECT id FROM schema_migrations WHERE id = ?',
         [migration.id],
       );
       if (applied) continue;
 
-    const migrations = [
-      'ALTER TABLE scheduled_notifications ADD COLUMN next_retry_at DATETIME',
-      'ALTER TABLE scheduled_notifications ADD COLUMN version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1)',
-      "ALTER TABLE scheduled_notifications ADD COLUMN recovery_state TEXT CHECK (recovery_state IS NULL OR recovery_state = 'AWAITING_INTERVENTION')",
-      'ALTER TABLE processed_events ADD COLUMN tx_metadata TEXT',
-      'ALTER TABLE processed_events ADD COLUMN metadata_status TEXT',
-    ];
-    for (const sql of migrations) {
       try {
         await this.run(migration.sql);
       } catch (error: any) {
+        const message = String(error?.message ?? error);
         // A database upgraded before this ledger existed may already have
         // the column; treat that as already-applied rather than a failure.
-        if (!/duplicate column name/i.test(String(error?.message ?? error))) {
-          throw error;
-        }
-        const message = String(error?.message ?? error);
-        // Tolerate an already-applied column and a table that does not yet
-        // exist (created later by schema.sql on this run).
         if (/duplicate column name/i.test(message) || /no such table/i.test(message)) continue;
         throw error;
       }
       await this.run('INSERT INTO schema_migrations (id) VALUES (?)', [migration.id]);
     }
 
-    // Network isolation for persisted events (#1168). Legacy rows predating
-    // this column have no reliable network to backfill from, so they are
-    // explicitly tagged 'unknown' rather than guessed — see
-    // docs/migration-rollback.md for the documented recovery/backfill path.
-    const processedEventsTable = await this.get<{ name: string }>(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'processed_events'",
-    );
-    if (processedEventsTable) {
-      try {
-        await this.run("ALTER TABLE processed_events ADD COLUMN network TEXT NOT NULL DEFAULT 'unknown'");
-      } catch (error: any) {
-        if (!/duplicate column name/i.test(String(error?.message ?? error))) throw error;
-      }
-    }
     // Safely upgrade any legacy `destinations` table lacking `owner_id` before
     // `schema.sql` creates ownership indexes on `destinations(owner_id)`.
     if (this.db) {
@@ -547,16 +524,23 @@ export class Database {
   async transaction<T>(callback: () => Promise<T>): Promise<T> {
     if (!this.db) throw new Error('Database not initialized');
 
+    const context = this.transactionContext.getStore();
+    if (context) {
+      return this.runInSavepoint(context, callback);
+    }
+
     return this.withOperationLock(async () => {
-      const transactionToken = Symbol('database-transaction');
-      this.activeTransactionToken = transactionToken;
+      // Recovery is suspended for the whole transaction: a mid-transaction
+      // reconnect would lose the transaction silently, so any failure rolls
+      // back and propagates to the caller instead.
       this.inTransaction = true;
       try {
-        await this.transactionContext.run(transactionToken, async () => {
+        return await this.transactionContext.run({ depth: 0 }, async () => {
+          await this.run('BEGIN TRANSACTION');
           try {
-            await this.run('BEGIN TRANSACTION');
-            await callback();
+            const result = await callback();
             await this.run('COMMIT');
+            return result;
           } catch (error) {
             try {
               await this.run('ROLLBACK');
@@ -569,46 +553,8 @@ export class Database {
         });
       } finally {
         this.inTransaction = false;
-        this.activeTransactionToken = null;
       }
     });
-    const context = this.transactionContext.getStore();
-    if (context) {
-      return this.runInSavepoint(context, callback);
-    }
-
-    const previous = this.transactionQueue;
-    let release!: () => void;
-    this.transactionQueue = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-
-    // Recovery is suspended for the whole transaction: a mid-transaction
-    // reconnect would lose the transaction silently, so any failure rolls
-    // back and propagates to the caller instead.
-    this.inTransaction = true;
-    try {
-      return await this.transactionContext.run({ depth: 0 }, async () => {
-        await this.run('BEGIN TRANSACTION');
-        try {
-          const result = await callback();
-          await this.run('COMMIT');
-          return result;
-        } catch (error) {
-          try {
-            await this.run('ROLLBACK');
-          } catch (rollbackError) {
-            logger.error('Rollback failed after transaction error', { error: rollbackError });
-          }
-          logger.error('Transaction rolled back', { error });
-          throw error;
-        }
-      });
-    } finally {
-      this.inTransaction = false;
-      release();
-    }
   }
 
   private async runInSavepoint<T>(

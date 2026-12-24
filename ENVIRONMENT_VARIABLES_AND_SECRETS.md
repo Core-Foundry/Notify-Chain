@@ -277,6 +277,7 @@ The archiver moves old completed/failed/cancelled notifications to a separate ar
 | `ANALYTICS_BUCKET_SIZE_MS`          | `3600000` | No       | Size of each analytics time bucket (ms). Default: 1 hour.                       |
 | `ANALYTICS_PERSIST_INTERVAL_MS`     | `300000`  | No       | How often analytics data is flushed to the database (ms). Default: 5 minutes.   |
 | `ANALYTICS_SNAPSHOT_RETENTION_DAYS` | `30`      | No       | Days to retain analytics snapshots in the database.                             |
+| `EVENT_AGGREGATION_WINDOW_MS`       | `3600000` | No       | Aggregation window (ms) for `GET /api/events/aggregations`, which groups available events by contract method or category. Per-request `windowMs` overrides are validated against 1 s–30 d. |
 
 ---
 

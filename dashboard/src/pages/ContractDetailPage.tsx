@@ -3,6 +3,7 @@ import { useEventStore } from '../store/eventStore';
 import type { BlockchainEvent } from '../types/event';
 import { EmptyState } from '../components/EmptyState';
 import { CopyButton } from '../components/CopyButton';
+import { WatchlistBadge, WatchlistToggleButton } from '../components/WatchlistControls';
 import { EventCard } from '../components/EventCard';
 import { formatTimestamp as formatTime } from '../utils/formatTime';
 import { buildEventDetailHash } from '../utils/eventUrlState';
@@ -39,6 +40,8 @@ function ContractHeader({ address, stats }: { address: string; stats: ContractSt
         <div className="contract-detail__address-row">
           <code className="contract-detail__address">{address}</code>
           <CopyButton value={address} label="contract address" size="sm" />
+          <WatchlistToggleButton address={address} />
+          <WatchlistBadge address={address} />
         </div>
       </div>
       <div className="contract-detail__stats">
@@ -207,6 +210,7 @@ export function ContractDetailPage({ contractAddress }: { contractAddress: strin
             <div className="contract-detail__address-row">
               <code className="contract-detail__address">{contractAddress}</code>
               <CopyButton value={contractAddress} label="contract address" size="sm" />
+              <WatchlistToggleButton address={contractAddress} />
             </div>
           </div>
         </header>
