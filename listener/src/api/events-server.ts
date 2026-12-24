@@ -106,6 +106,7 @@ import { handleArchiveRequest } from './archive-api';
 import { handleBackfillRequest } from './backfill-api';
 import type { LedgerRangeBackfillController } from '../services/ledger-range-backfill';
 import { handleDeliveryMetricsRequest } from './delivery-metrics-api';
+import { EVENT_SOURCE_HEALTH_PATH, handleEventSourceHealthRequest } from './event-source-health-api';
 import { ArchiveStore } from '../services/archive-store';
 import { ArchiveService } from '../services/archive-service';
 import { NotificationMetricsStore } from '../services/notification-metrics-store';
@@ -1278,6 +1279,12 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         network: networkQuery.network ?? null,
         durationMs: Date.now() - startTime,
       });
+      return;
+    }
+
+    // GET /api/indexing/source-health — healthy / stale / unavailable (#1309)
+    if (req.method === 'GET' && url.pathname === EVENT_SOURCE_HEALTH_PATH) {
+      await handleEventSourceHealthRequest(res, { rpcUrl: options.stellarRpcUrl });
       return;
     }
 
