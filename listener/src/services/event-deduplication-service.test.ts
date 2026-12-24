@@ -64,6 +64,14 @@ describe('EventDeduplicationService', () => {
       const result = await service.isDuplicate('event-1', 'contract-2');
       expect(result.isDuplicate).toBe(false);
     });
+
+    it('applies the configured event-only scope consistently when checking and recording', async () => {
+      service = new EventDeduplicationService(db, { scope: 'event' });
+      await service.recordProcessedEvent('event-1', 'contract-1', 100, 'tx-1', 'contract');
+
+      const result = await service.isDuplicate('event-1', 'contract-2');
+      expect(result.isDuplicate).toBe(true);
+    });
   });
 
   describe('recordProcessedEvent', () => {

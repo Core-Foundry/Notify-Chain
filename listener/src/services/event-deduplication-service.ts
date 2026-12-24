@@ -1,6 +1,6 @@
 import { Database } from '../database/database';
 import logger from '../utils/logger';
-import { generateFingerprint } from './notification-deduplicator';
+import { generateFingerprint, type DeduplicationScope } from './notification-deduplicator';
 import { MetadataStatus, TransactionMetadata } from '../types/transaction-metadata';
 
 export interface ProcessedEventRecord {
@@ -101,8 +101,16 @@ export class EventDeduplicationService {
    * another network sharing this database.
    */
   private readonly network: string;
+  private readonly scope: DeduplicationScope;
 
-  constructor(database: Database, options: { claimLeaseSeconds?: number; network?: string } = {}) {
+  constructor(
+    database: Database,
+    options: {
+      claimLeaseSeconds?: number;
+      network?: string;
+      scope?: DeduplicationScope;
+    } = {},
+  ) {
     this.db = database;
     this.claimLeaseSeconds = options.claimLeaseSeconds ?? DEFAULT_CLAIM_LEASE_SECONDS;
     // Default '' (not the 'unknown' sentinel): an unconfigured caller keeps
@@ -110,6 +118,11 @@ export class EventDeduplicationService {
     // that never pass `network` see no behavior change. The 'unknown'
     // sentinel is reserved for the migration's backfill of legacy rows.
     this.network = options.network || '';
+    this.scope = options.scope ?? 'default';
+  }
+
+  private fingerprintFor(eventId: string, contractAddress: string): string {
+    return generateFingerprint(eventId, contractAddress, this.network, this.scope);
   }
 
   /**
@@ -133,7 +146,7 @@ export class EventDeduplicationService {
     txHash: string | undefined,
     eventType: string,
   ): Promise<EventClaimResult> {
-    const fingerprint = generateFingerprint(eventId, contractAddress, this.network);
+    const fingerprint = this.fingerprintFor(eventId, contractAddress);
     try {
       const result = await this.db.run(
         `
@@ -361,7 +374,7 @@ export class EventDeduplicationService {
     contractAddress: string,
     ledgerNumber: number,
   ): Promise<void> {
-    const fingerprint = generateFingerprint(eventId, contractAddress, this.network);
+    const fingerprint = this.fingerprintFor(eventId, contractAddress);
     try {
       await this.db.run(
         `
@@ -389,7 +402,7 @@ export class EventDeduplicationService {
     contractAddress: string
   ): Promise<{ isDuplicate: boolean; isReorgDuplicate: boolean }> {
     try {
-      const fingerprint = generateFingerprint(eventId, contractAddress, this.network);
+      const fingerprint = this.fingerprintFor(eventId, contractAddress);
       const rows = await this.db.all(
         `
         SELECT event_id, is_reorg_duplicate 
