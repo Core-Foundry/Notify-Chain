@@ -11,6 +11,8 @@ import {
   type EventColumnId,
 } from '../utils/eventTableColumns';
 import { CopyButton } from './CopyButton';
+import { WatchlistBadge } from './WatchlistControls';
+import type { DashboardColumnId } from '../utils/dashboardPreferences';
 
 function shortenAddress(address: string) {
   if (address.length <= 14) {
@@ -109,6 +111,7 @@ export const EventExplorerCard = memo(function EventExplorerCard({
               {isPaused && (
                 <span className="event-explorer__badge event-explorer__badge--paused">Paused</span>
               )}
+              <WatchlistBadge address={event.contractAddress} />
             </div>
           </div>
         );

@@ -268,6 +268,29 @@ Also used by the DB-backed retry scheduler for `baseDelayMs` / `multiplier` / `j
 | `EVENT_QUEUE_BASE_DELAY_MS` | integer (ms) | `2000` | No (defaulted) | Base delay for event-queue backoff |
 | `EVENT_QUEUE_POLL_INTERVAL_MS` | integer (ms) | `1000` | No (defaulted) | Queue poll interval |
 
+### RPC rate limiting and adaptive throttling (#1255)
+
+Two complementary mechanisms keep the listener polite toward Stellar RPC providers:
+
+- **Proactive token bucket** (`RpcRateLimiter`): caps the listener's own outgoing request rate.
+- **Adaptive throttle handling** (`RpcThrottleController`): reacts when the provider still throttles — detects HTTP 429 and provider rate-limit phrasing (including the aggregated multi-endpoint errors thrown by the RPC failover manager), honours `Retry-After` up to a ceiling, applies jittered exponential backoff between retries, widens the polling interval while throttling persists, and decays it back toward `POLL_INTERVAL_MS` once requests succeed again. Throttle episodes are logged and never consume reconnect attempts.
+
+| Name | Type | Default | Required | Purpose / effect |
+|------|------|---------|----------|------------------|
+| `RPC_RATE_LIMIT_ENABLED` | boolean-like | enabled unless `false` | No (defaulted) | Enables the proactive token bucket |
+| `RPC_RATE_LIMIT_MAX_REQUESTS_PER_SECOND` | integer | `10` | No (defaulted) | Sustained outgoing RPC requests per second |
+| `RPC_RATE_LIMIT_BURST_SIZE` | integer | `20` | No (defaulted) | Token bucket burst allowance |
+| `RPC_RATE_LIMIT_THROTTLE_DELAY_MS` | integer (ms) | `1000` | No (defaulted) | Delay applied when the bucket is empty |
+| `RPC_RATE_LIMIT_ADAPTIVE` | boolean-like | enabled unless `false` | No (defaulted) | Enables adaptive 429/Retry-After handling, backoff and poll widening |
+| `RPC_RATE_LIMIT_RETRY_AFTER_MAX_MS` | integer (ms) | `60000` | No (defaulted) | Ceiling for any honoured `Retry-After`; longer server values are clamped |
+| `RPC_RATE_LIMIT_MAX_POLL_INTERVAL_MS` | integer (ms) | `300000` | No (defaulted) | Ceiling the adaptive poll interval can widen to (must be >= `POLL_INTERVAL_MS`) |
+| `RPC_RATE_LIMIT_BACKOFF_INITIAL_MS` | integer (ms) | `1000` | No (defaulted) | First backoff pause after a throttle without `Retry-After` |
+| `RPC_RATE_LIMIT_BACKOFF_MULTIPLIER` | integer | `2` | No (defaulted) | Exponential growth factor for pauses and poll widening |
+| `RPC_RATE_LIMIT_BACKOFF_MAX_MS` | integer (ms) | `60000` | No (defaulted) | Cap on the computed backoff pause |
+| `RPC_RATE_LIMIT_JITTER` | boolean-like | enabled unless `false` | No (defaulted) | Adds ±25% jitter to backoff pauses (avoids thundering-herd retries) |
+
+Observability: `GET /api/indexing/health` and `GET /api/status` include an `rpcThrottle` snapshot with the throttle counters, the pause currently in force, the effective poll interval, and the resolved backoff parameters. Throttle detection, backoff and recovery are also logged (`"Stellar RPC rate limit detected; backing off"` / `"Stellar RPC rate limit recovered; resuming normal polling"`).
+
 ### Rate limiting (HTTP API)
 
 | Name | Type | Default | Required | Purpose / effect |

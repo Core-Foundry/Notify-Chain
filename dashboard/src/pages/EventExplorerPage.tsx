@@ -22,6 +22,11 @@ import {
   type DashboardWidgetLayout,
 } from '../utils/dashboardWidgetLayout';
 import { DashboardActivityTimeline } from '../components/DashboardActivityTimeline';
+import { DashboardViewPreferences } from '../components/DashboardViewPreferences';
+import { WatchlistPanel } from '../components/WatchlistPanel';
+import { EventCalendarHeatmap } from '../components/EventCalendarHeatmap';
+import { TransactionHashSearch } from '../components/TransactionHashSearch';
+import { EventPairComparison } from '../components/EventPairComparison';
 import {
   useEventFilters,
   useEventLoadingState,
@@ -500,6 +505,14 @@ export function EventExplorerPage() {
         onRetry={() => void handleRetry()}
         onSelectEvent={handleSelectEvent}
       />
+
+      {/* Investigation tools (#1284, #1285, #1287, #1289). */}
+      <div className="event-explorer__tools">
+        <WatchlistPanel events={events} />
+        <TransactionHashSearch events={events} />
+      </div>
+      <EventCalendarHeatmap events={events} />
+      <EventPairComparison events={events} />
 
       {error && (
         <section className="event-explorer__error-banner" role="alert">

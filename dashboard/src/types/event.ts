@@ -35,6 +35,40 @@ export const SUBSCRIPTION_EVENT_NAMES = ['subscription_updated'] as const;
 
 export type SubscriptionEventName = (typeof SUBSCRIPTION_EVENT_NAMES)[number];
 
+/**
+ * Schema identifier for a contract event payload (#1349).
+ *
+ * Downstream consumers use this to determine the structure expected for
+ * `BlockchainEvent.value` (and the event's topic layout) without having to
+ * guess from `eventName` alone. The identifier is stable for a given payload
+ * structure and changes whenever that structure changes, so consumers can
+ * distinguish schema revisions.
+ *
+ * Known identifiers (see the event schema documentation for the full list):
+ * - `notification.v1` – notification scheduled/expired/revoked payloads
+ * - `subscription.v1` – subscription preference update payloads
+ * - `group.v1`        – group lifecycle payloads
+ * - `admin.v1`        – admin action payloads
+ * - `financial.v1`    – financial payloads
+ *
+ * Legacy events emitted before schema identification was introduced omit this
+ * field; consumers must treat `undefined` as the legacy (v0) structure.
+ */
+export type EventSchemaId = string;
+
+/**
+ * Schema version of a contract event payload (#1349).
+ *
+ * A monotonically increasing integer that is bumped whenever the payload
+ * structure for a given event type changes. It is redundant with the suffix of
+ * `schemaId` but is provided as a convenient numeric comparison for consumers
+ * that need to branch on schema revisions.
+ *
+ * Legacy events that omit `schemaId` also omit `schemaVersion`; consumers
+ * should treat `undefined` as version `0`.
+ */
+export type EventSchemaVersion = number;
+
 export interface BlockchainEvent {
   eventId: string;
   contractAddress: string;
@@ -45,6 +79,18 @@ export interface BlockchainEvent {
   value: string;
   txHash?: string;
   receivedAt: number;
+  /**
+   * Schema identifier describing the structure of this event's payload
+   * (#1349). Optional for backward compatibility: legacy events emitted
+   * before schema identification was added do not carry it, and consumers
+   * must fall back to the legacy (v0) structure in that case.
+   */
+  schemaId?: EventSchemaId;
+  /**
+   * Numeric schema version for this event's payload (#1349). Optional for
+   * backward compatibility; `undefined` means legacy version `0`.
+   */
+  schemaVersion?: EventSchemaVersion;
   /**
    * Lifecycle status of this notification. Populated for notification lifecycle
    * events (`notification_scheduled`, `notification_expired`,

@@ -37,6 +37,7 @@ import { validateNotificationDestinationUrl } from '../utils/ssrf-url-validation
 const PRIORITY_MIN = 1;
 const PRIORITY_MAX = 10;
 import { buildRetryStatisticsPayload } from './retry-statistics';
+import { TenantUsageService, resolveTenantIdFromMetadata } from './tenant-usage-service';
 import { canModifyScheduleStatus } from './schedule-state-machine';
 import { DEFAULT_MAX_SCHEDULING_HORIZON_MS, validateScheduleInput } from './schedule-validator';
 import {
@@ -138,6 +139,11 @@ export class NotificationAPI {
   /** Attach or replace the destination service used to validate destination ownership. */
   setDestinationService(service: DestinationService | null): void {
     this.destinationService = service;
+  }
+
+  /** Attach or replace the tenant usage accounting service (issue #1229). */
+  setTenantUsageService(service: TenantUsageService | null): void {
+    this.tenantUsageService = service;
   }
 
   /**
@@ -333,8 +339,20 @@ export class NotificationAPI {
       version: (input.payload as Record<string, unknown>).version,
     });
 
+    const tenantId = input.tenantId ?? input.ownerId ?? resolveTenantIdFromMetadata(input.metadata);
+    if (tenantId) {
+      input = { ...input, tenantId };
+    }
+
     const createAndAudit = async (): Promise<number> => {
       const id = await this.repository.create(input, requestId);
+      if (tenantId && this.tenantUsageService) {
+        await this.tenantUsageService.recordNotificationCreated({
+          tenantId,
+          notificationId: id,
+          notificationType: input.notificationType,
+        });
+      }
       if (resolvedDestination) {
         await this.repository.bindDestinationOwnership(
           id,

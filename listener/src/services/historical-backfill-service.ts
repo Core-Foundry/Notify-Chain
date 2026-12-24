@@ -11,7 +11,11 @@ import {
 } from '../utils/event-utils';
 import { generateRequestId } from '../utils/request-id';
 import { deriveTransactionMetadata } from './transaction-metadata-resolver';
+import { buildEventSourceMetadata } from './event-source-metadata';
+import { eventTransformationProfiles } from './event-transformation-profiles';
+import { normalizeSorobanEvent } from './event-normalization';
 import logger from '../utils/logger';
+import { createEventProcessingProvenance } from './event-provenance';
 
 export interface BackfillProgress {
   contractAddress: string;
@@ -38,6 +42,8 @@ export interface BackfillResult {
  * Options for dependency injection (primarily used in tests).
  */
 export interface HistoricalBackfillServiceOptions {
+  /** Network identifier attached to recovered events. */
+  network?: string;
   /** Override the default Stellar RPC getEvents call. */
   fetchPage?: (
     server: StellarSDK.rpc.Server,
@@ -48,6 +54,8 @@ export interface HistoricalBackfillServiceOptions {
   ) => Promise<StellarSDK.rpc.Api.GetEventsResponse>;
   /** Override the network tip fetch (for tests that don't want a live RPC call). */
   getNetworkTipLedger?: (server: StellarSDK.rpc.Server) => Promise<number | null>;
+  /** Human-readable network name used for processing provenance. */
+  network?: string;
 }
 
 const DEFAULT_PAGE_SIZE = 200;
@@ -74,7 +82,9 @@ export class HistoricalBackfillService {
   private readonly backfillConfig: BackfillConfig;
   private readonly deduplicationService: EventDeduplicationService;
   private readonly discordService: DiscordNotificationService | null;
+  private readonly network: string | undefined;
   private readonly server: StellarSDK.rpc.Server;
+  private readonly network: string;
 
   // Injectable collaborators (default to real implementations)
   private readonly _fetchPage: (
@@ -102,7 +112,9 @@ export class HistoricalBackfillService {
     this.backfillConfig = backfillConfig;
     this.deduplicationService = deduplicationService;
     this.discordService = discordService;
+    this.network = options.network;
     this.server = new StellarSDK.rpc.Server(rpcUrl);
+    this.network = options.network ?? 'unknown';
 
     this._fetchPage = options.fetchPage ?? defaultFetchPage;
     this._getNetworkTipLedger = options.getNetworkTipLedger ?? defaultGetNetworkTipLedger;
@@ -371,16 +383,59 @@ export class HistoricalBackfillService {
     //    used by the live subscriber is intentionally skipped here: a bulk
     //    backfill must not issue an extra RPC call per recovered event.
     const txMetadata = deriveTransactionMetadata(event);
+    const provenance = createEventProcessingProvenance(
+      {
+        network: this.network,
+        contract: contractAddress,
+        ledger: event.ledger,
+        ingestionPath: 'backfill',
+      },
+      [
+        'backfill-retrieval',
+        'payload-validation',
+        'event-normalization',
+        'transaction-enrichment',
+        'registry-storage',
+      ],
+    );
+    const normalized = normalizeSorobanEvent(event, { contractAddress });
+    const transformation =
+      normalized.ok
+        ? eventTransformationProfiles.transform(
+            {
+              eventId: normalized.event.eventId,
+              contractAddress: normalized.event.contractAddress,
+              eventName: normalized.event.eventName,
+              ledger: normalized.event.ledger,
+              type: normalized.event.eventType,
+              topic: normalized.event.topic,
+              value: normalized.event.value,
+              txHash: normalized.event.txHash ?? undefined,
+            },
+            { network: undefined },
+          )
+        : null;
     eventRegistry.addFromInput({
       eventId: event.id,
       contractAddress,
       eventName,
+      network: this.network,
       ledger: event.ledger,
       type: event.type,
       topic: event.topic,
       value: event.value,
       txHash: event.txHash,
       txMetadata,
+      provenance: provenance ?? undefined,
+      sourceMetadata: buildEventSourceMetadata({
+        contract: contractAddress,
+        ledger: event.ledger,
+        ingestionPath: 'backfill',
+      }),
+      ...(transformation?.transformedPayload
+        ? { transformedPayload: transformation.transformedPayload }
+        : {}),
+      ...(transformation ? { transformation: transformation.summary } : {}),
     });
 
     // 5. Discord notification (optional, honour user preferences).
