@@ -353,3 +353,17 @@ when only the wire format changes.
 - [ ] Listener ingesting new-contract events without errors
 - [ ] Old Wasm + manifest archived for rollback
 - [ ] Rollback playbook (pause, redeploy prior Wasm, replay) written down
+
+---
+
+## 7. Relevant Soroban limitations
+
+- **Upgrade mechanism:** Soroban supports in-place Wasm replacement via `env.deployer().update_current_contract_wasm(hash)`, but this contract does not expose it (see §1); an upgrade here is a redeploy with a new contract ID, so on-chain references to the old ID must be updated by integrators.
+- **Storage is typed by key, not schema:** the host does not validate stored values against a struct. Changing a `#[contracttype]` struct or enum layout (field order, added/removed fields, variant order) makes old entries fail to decode. Add new fields via new keys or new versioned types.
+- **State is not enumerable:** a contract cannot iterate all its storage keys on-chain; migration needs an off-chain inventory of keys (listener data, events, or an admin export) before the move.
+- **Archival / TTL:** persistent entries can expire and be archived if their TTL is not extended; restore them before reading or migrating. Instance and temporary storage have different expiry behaviour.
+- **Resource limits per transaction:** CPU instructions, memory, ledger read/write entries and bytes, and event size are capped, so large migrations must be batched across many transactions.
+- **Wasm immutability:** a deployed Wasm hash is permanent; "rollback" means redeploying earlier Wasm (see §4.3).
+- **Authorisation:** `require_auth` binds to addresses; a new instance has no admin until `initialize_admin` runs, so protect the window between deploy and initialization.
+
+Check current limits against the network config before sizing batches; values change with protocol upgrades.

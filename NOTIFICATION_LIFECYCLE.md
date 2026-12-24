@@ -36,6 +36,39 @@ This document covers:
 
 ---
 
+## Scheduled-state reference
+
+For the complete SQLite and Soroban lifecycle, including every supported
+status, the state-transition diagram, valid and invalid transitions,
+cancellation races, missed-schedule recovery, dead-letter requeueing, and
+archival behavior, see
+[Scheduled Notification State Transitions](docs/SCHEDULED_NOTIFICATION_STATE_TRANSITIONS.md).
+
+The short state machine for the durable off-chain row is:
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING: create
+  PENDING --> PROCESSING: atomic claim
+  PENDING --> CANCELLED: cancel
+  PENDING --> EXPIRED: deadline or recovery
+  PENDING --> AWAITING_INTERVENTION: missed-schedule hold
+  PROCESSING --> PENDING: retry or stale-lock recovery
+  PROCESSING --> COMPLETED: provider success
+  PROCESSING --> DEAD_LETTERED: retry exhaustion
+  PROCESSING --> EXPIRED: schedule deadline
+  DEAD_LETTERED --> PENDING: operator requeue
+  AWAITING_INTERVENTION --> PENDING: operator executes
+  AWAITING_INTERVENTION --> EXPIRED: operator expires
+  COMPLETED --> [*]
+  CANCELLED --> [*]
+  EXPIRED --> [*]
+```
+
+`FAILED` is also declared and accepted by the generic state machine, but normal
+exhausted delivery in the current scheduler implementation uses
+`DEAD_LETTERED`. Legacy tests and consumers may still encounter `FAILED`.
+
 ## High-Level Overview
 
 Notify-Chain has **two delivery paths** that share Discord delivery and

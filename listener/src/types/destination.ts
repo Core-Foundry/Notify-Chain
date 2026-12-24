@@ -56,6 +56,12 @@ export interface NotificationDestination {
   updatedAt: string;
 }
 
+export interface DestinationThroughputConfig {
+  destinationId: string;
+  deliveryLimit: number;
+  deliveryIntervalMs: number;
+}
+
 export interface CreateDestinationInput {
   id?: string;
   provider: DestinationProvider;

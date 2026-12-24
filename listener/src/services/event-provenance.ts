@@ -20,6 +20,28 @@ export interface EventProvenance {
   ingestionPath: IngestionPath;
 }
 
+export const PROCESSING_STAGES = [
+  'rpc-retrieval',
+  'backfill-retrieval',
+  'replay-retrieval',
+  'payload-validation',
+  'event-normalization',
+  'transaction-enrichment',
+  'registry-storage',
+] as const;
+
+export type ProcessingStage = (typeof PROCESSING_STAGES)[number];
+
+/**
+ * Lightweight metadata describing how an eligible normalized event reached
+ * the internal event registry.  This is metadata only: it never replaces or
+ * rewrites the original RPC payload.
+ */
+export interface EventProcessingProvenance {
+  origin: EventProvenance;
+  stages: ProcessingStage[];
+}
+
 export interface ProvenanceFieldError {
   field: keyof EventProvenance;
   detail: string;
@@ -98,6 +120,20 @@ export function provenanceDiagnostic(provenance: EventProvenance): EventProvenan
   };
 }
 
+export function createEventProcessingProvenance(
+  origin: EventProvenance,
+  stages: ProcessingStage[],
+): EventProcessingProvenance | null {
+  const validated = validateEventProvenance(origin);
+  if (!validated.ok) return null;
+
+  const uniqueStages = Array.from(new Set(stages));
+  return {
+    origin: provenanceDiagnostic(validated.provenance),
+    stages: uniqueStages.filter((stage) => PROCESSING_STAGES.includes(stage)),
+  };
+}
+
 const CREATE_TABLE = `
   CREATE TABLE IF NOT EXISTS event_provenance (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -106,6 +142,7 @@ const CREATE_TABLE = `
     contract TEXT NOT NULL,
     ledger INTEGER NOT NULL CHECK (ledger >= 0),
     ingestion_path TEXT NOT NULL CHECK (ingestion_path IN ('rpc-poll', 'backfill', 'replay')),
+    stages_json TEXT NOT NULL DEFAULT '[]',
     recorded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(event_id, contract)
   )
@@ -114,7 +151,21 @@ const CREATE_TABLE = `
 export class EventProvenanceStore {
   constructor(private readonly db: Database) {}
 
-  async record(eventId: string, provenance: EventProvenance): Promise<void> {
+  private async ensureSchema(): Promise<void> {
+    await this.db.run(CREATE_TABLE);
+    const columns = await this.db.all<{ name: string }>('PRAGMA table_info(event_provenance)');
+    if (!columns.some((column) => column.name === 'stages_json')) {
+      await this.db.run(
+        "ALTER TABLE event_provenance ADD COLUMN stages_json TEXT NOT NULL DEFAULT '[]'",
+      );
+    }
+  }
+
+  async record(
+    eventId: string,
+    provenance: EventProvenance,
+    stages: ProcessingStage[] = [],
+  ): Promise<void> {
     if (!eventId || eventId.trim() === '') {
       throw new Error('Event id is required to record provenance');
     }
@@ -124,15 +175,18 @@ export class EventProvenanceStore {
       throw new Error(validated.errors.map((error) => error.detail).join('; '));
     }
 
-    await this.db.run(CREATE_TABLE);
+    await this.ensureSchema();
+    const processing = createEventProcessingProvenance(validated.provenance, stages);
+    const storedStages = processing?.stages ?? [];
     await this.db.run(
       `
-      INSERT INTO event_provenance (event_id, network, contract, ledger, ingestion_path)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO event_provenance (event_id, network, contract, ledger, ingestion_path, stages_json)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(event_id, contract) DO UPDATE SET
         network = excluded.network,
         ledger = excluded.ledger,
         ingestion_path = excluded.ingestion_path,
+        stages_json = excluded.stages_json,
         recorded_at = CURRENT_TIMESTAMP
       `,
       [
@@ -141,12 +195,13 @@ export class EventProvenanceStore {
         validated.provenance.contract,
         validated.provenance.ledger,
         validated.provenance.ingestionPath,
+        JSON.stringify(storedStages),
       ],
     );
   }
 
   async find(eventId: string, contract: string): Promise<EventProvenance | null> {
-    await this.db.run(CREATE_TABLE);
+    await this.ensureSchema();
     const row = await this.db.get<{
       network: string;
       contract: string;
@@ -168,5 +223,49 @@ export class EventProvenanceStore {
       ledger: row.ledger,
       ingestionPath: row.ingestion_path,
     });
+  }
+
+  async findProcessing(
+    eventId: string,
+    contract: string,
+  ): Promise<EventProcessingProvenance | null> {
+    await this.ensureSchema();
+    const row = await this.db.get<{
+      network: string;
+      contract: string;
+      ledger: number;
+      ingestion_path: IngestionPath;
+      stages_json: string;
+    }>(
+      `
+      SELECT network, contract, ledger, ingestion_path, stages_json
+      FROM event_provenance
+      WHERE event_id = ? AND contract = ?
+      `,
+      [eventId, contract],
+    );
+    if (!row) return null;
+
+    let stages: ProcessingStage[] = [];
+    try {
+      const parsed: unknown = JSON.parse(row.stages_json);
+      if (Array.isArray(parsed)) {
+        stages = parsed.filter((stage): stage is ProcessingStage =>
+          typeof stage === 'string' && PROCESSING_STAGES.includes(stage as ProcessingStage),
+        );
+      }
+    } catch {
+      stages = [];
+    }
+
+    return createEventProcessingProvenance(
+      {
+        network: row.network,
+        contract: row.contract,
+        ledger: row.ledger,
+        ingestionPath: row.ingestion_path,
+      },
+      stages,
+    );
   }
 }

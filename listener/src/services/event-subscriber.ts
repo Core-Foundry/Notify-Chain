@@ -17,8 +17,20 @@ import { EventProcessingQueue } from './event-processing-queue';
 import { NotificationExpirationService } from './notification-expiration';
 import { pollingMetrics } from './polling-metrics';
 import { RpcRateLimiter } from './rpc-rate-limiter';
+import {
+  detectRpcThrottle,
+  rpcThrottleController,
+} from './rpc-throttle-controller';
 import { normalizeSorobanEvent } from './event-normalization';
+import {
+  createEventProcessingProvenance,
+  provenanceDiagnostic,
+  validateEventProvenance,
+  type ProcessingStage,
+} from './event-provenance';
 import { provenanceDiagnostic, validateEventProvenance } from './event-provenance';
+import { eventSourceMetadataFromProvenance } from './event-source-metadata';
+import { eventTransformationProfiles } from './event-transformation-profiles';
 import { EventQuarantineController } from './event-quarantine';
 import { StellarRpcManager } from './stellar-rpc-manager';
 import {
@@ -29,6 +41,7 @@ import {
 import { safeLedgerRangeValidation } from '../utils/ledger-range-validator';
 import { eventLatencyStore, StageTimer, type EventLatencyRecord } from './event-latency-tracker';
 import { isSupportedEventSchemaVersion } from '../utils/event-schema-version';
+import { ContractSubscriptionRegistry } from './contract-subscription-registry';
 
 type RpcEvent = StellarSDK.rpc.Api.EventResponse;
 
@@ -39,6 +52,13 @@ export interface EventSubscriberOptions {
    * metadata. Defaults to an RPC-backed resolver.
    */
   transactionMetadataResolver?: TransactionMetadataResolver;
+  /**
+   * Runtime registry of supported contract monitoring configurations (#1317).
+   * When provided, the polling loop reads the registry's current contents on
+   * every cycle instead of the boot-time config array, so contracts registered
+   * through the registry API are monitored without a restart.
+   */
+  contractRegistry?: ContractSubscriptionRegistry;
 }
 
 export class EventSubscriber {
@@ -67,6 +87,7 @@ export class EventSubscriber {
     { retrievalMs?: number; validationMs?: number }
   >();
   private readonly transactionMetadataResolver: TransactionMetadataResolver;
+  private readonly contractRegistry: ContractSubscriptionRegistry | null;
 
   constructor(
     config: Config,
@@ -88,6 +109,25 @@ export class EventSubscriber {
     // Initialize RPC rate limiter if configured
     if (config.rpcRateLimit) {
       this.rpcRateLimiter = new RpcRateLimiter(config.rpcRateLimit);
+
+      // Adaptive provider-throttle handling (#1255): reactive counterpart to
+      // the proactive token bucket above. The shared singleton is configured
+      // here (the subscriber owns polling configuration) and read by the
+      // indexing-health endpoint.
+      rpcThrottleController.configure({
+        enabled: config.rpcRateLimit.adaptivePolling !== false,
+        basePollIntervalMs: config.pollIntervalMs,
+        maxPollIntervalMs: config.rpcRateLimit.maxPollIntervalMs,
+        maxRetryAfterMs: config.rpcRateLimit.maxRetryAfterMs,
+        backoff: config.rpcRateLimit.backoff,
+      });
+      rpcThrottleController.reset();
+    } else {
+      // Still honour adaptive throttling defaults when only the rate-limit
+      // config block is absent; the base interval must track configuration.
+      rpcThrottleController.configure({
+        basePollIntervalMs: config.pollIntervalMs,
+      });
     }
 
     // Initialize expiration service if configured
@@ -113,6 +153,18 @@ export class EventSubscriber {
     this.transactionMetadataResolver =
       options.transactionMetadataResolver ??
       new TransactionMetadataResolver({ source: this.createDefaultMetadataSource() });
+    this.contractRegistry = options.contractRegistry ?? null;
+  }
+
+  /**
+   * The currently supported contract monitoring configurations. Read per
+   * polling cycle (not cached) so registry registrations are reflected in the
+   * listener's supported subscription model without a restart (#1317).
+   */
+  private getMonitoredContracts(): ContractConfig[] {
+    return this.contractRegistry
+      ? this.contractRegistry.getContractConfigs()
+      : this.config.contractAddresses;
   }
 
   /**
@@ -168,9 +220,11 @@ export class EventSubscriber {
       return;
     }
 
+    const monitoredContracts = this.getMonitoredContracts();
+
     let restored = 0;
 
-    for (const contractConfig of this.config.contractAddresses) {
+    for (const contractConfig of monitoredContracts) {
       try {
         const record = await this.deduplicationService.getLastCursor(contractConfig.address);
         if (record) {
@@ -191,7 +245,7 @@ export class EventSubscriber {
     }
 
     logger.info('Checkpoint restore complete', {
-      contractsConfigured: this.config.contractAddresses.length,
+      contractsConfigured: monitoredContracts.length,
       contractsRestored: restored,
     });
   }
@@ -202,22 +256,40 @@ export class EventSubscriber {
       const pollStart = Date.now();
 
       try {
+        // Provider throttle pause (#1255): waits out any Retry-After or
+        // exponential backoff recorded after a previous rate-limit response
+        // before issuing the next request.
+        await rpcThrottleController.waitIfNeeded({ requestId });
+
         await this.checkForEvents(requestId);
         this.reconnectAttempts = 0;
         this.lastSuccessfulPollAt = Date.now();
 
         const durationMs = Date.now() - pollStart;
         pollingMetrics.record(durationMs, true);
+        rpcThrottleController.recordSuccess();
 
         logger.info('Poll cycle complete', {
           requestId,
           durationMs,
         });
 
-        await this.delay(this.config.pollIntervalMs);
+        // Adaptive poll delay: the configured interval while healthy, a
+        // widened interval while recovering from provider throttling (#1255).
+        await this.delay(rpcThrottleController.nextPollDelayMs());
       } catch (error) {
         const durationMs = Date.now() - pollStart;
         pollingMetrics.record(durationMs, false);
+
+        // A provider rate-limit response is an expected transient condition,
+        // not an outage: record the throttle (which imposes a Retry-After /
+        // backoff pause and widens the poll interval) and keep the loop
+        // running without burning a reconnection attempt (#1255).
+        const throttle = detectRpcThrottle(error);
+        if (throttle.throttled && rpcThrottleController.isEnabled()) {
+          rpcThrottleController.recordThrottle(throttle, { requestId });
+          continue;
+        }
 
         logger.error('Error polling for events', {
           requestId,
@@ -230,10 +302,11 @@ export class EventSubscriber {
   }
 
   private async checkForEvents(requestId: string = generateRequestId()): Promise<void> {
-    const totalContracts = this.config.contractAddresses.length;
+    const monitoredContracts = this.getMonitoredContracts();
+    const totalContracts = monitoredContracts.length;
     let failureCount = 0;
 
-    for (const contractConfig of this.config.contractAddresses) {
+    for (const contractConfig of monitoredContracts) {
       try {
         const retrievalTimer = new StageTimer();
         retrievalTimer.start('retrieval');
@@ -611,9 +684,21 @@ export class EventSubscriber {
   ): Promise<boolean> {
     correlationId = correlationId || requestId || generateCorrelationId();
     const eventStart = Date.now();
+    const normalizationStart = Date.now();
     timer.start('decodeValidation');
     const normalized = normalizeSorobanEvent(event, {
       contractAddress: contractConfig.address,
+      network: this.config.stellarNetwork,
+      ingestionPath: this.lastCursors.has(contractConfig.address) ? 'rpc-poll' : 'backfill',
+      processingStages: ['payload-validation', 'event-normalization'],
+    });
+    logger.info('Event processing stage complete', {
+      requestId: correlationId,
+      correlationId,
+      contractAddress: contractConfig.address,
+      eventId: event.id,
+      stage: 'normalization',
+      durationMs: Date.now() - normalizationStart,
     });
     if (!normalized.ok) {
       timer.end('decodeValidation');
@@ -654,6 +739,26 @@ export class EventSubscriber {
       ledger: normalized.event.ledger,
       ingestionPath: this.lastCursors.has(contractConfig.address) ? 'rpc-poll' : 'backfill',
     });
+    const processingStages: ProcessingStage[] =
+      provenance.ok && provenance.provenance.ingestionPath === 'backfill'
+        ? [
+            'backfill-retrieval',
+            'payload-validation',
+            'event-normalization',
+            'transaction-enrichment',
+            'registry-storage',
+          ]
+        : [
+            'rpc-retrieval',
+            'payload-validation',
+            'event-normalization',
+            'transaction-enrichment',
+            'registry-storage',
+          ];
+    const processingProvenance =
+      provenance.ok
+        ? createEventProcessingProvenance(provenance.provenance, processingStages)
+        : null;
     if (provenance.ok) {
       logger.info('Event provenance', {
         requestId: correlationId,
@@ -662,6 +767,9 @@ export class EventSubscriber {
         ...provenanceDiagnostic(provenance.provenance),
       });
     }
+    const sourceMetadata = eventSourceMetadataFromProvenance(
+      provenance.ok ? provenance.provenance : null,
+    );
     timer.end('decodeValidation');
     const isDryRun = this.config.dryRun === true;
 
@@ -695,6 +803,8 @@ export class EventSubscriber {
       }
     }
 
+    timer.end('persistence');
+
     // Enrich the event with blockchain transaction metadata. The resolver is
     // best-effort: a failed/timed-out lookup degrades the metadata status but
     // never blocks processing of the (still valid) event.
@@ -711,16 +821,38 @@ export class EventSubscriber {
       });
     }
 
+    timer.start('persistence');
+    const transformation = eventTransformationProfiles.transform(
+      {
+        eventId: normalized.event.eventId,
+        contractAddress: normalized.event.contractAddress,
+        eventName,
+        ledger: normalized.event.ledger,
+        type: normalized.event.eventType,
+        topic: normalized.event.topic,
+        value: normalized.event.value,
+        txHash: normalized.event.txHash ?? undefined,
+      },
+      { network: this.config.stellarNetwork ?? undefined },
+    );
+
     const displayEvent = eventRegistry.addFromInput({
       eventId: event.id,
       contractAddress: contractConfig.address,
       eventName,
+      network: this.config.stellarNetwork,
       ledger: event.ledger,
       type: event.type,
       topic: event.topic,
       value: event.value,
       txHash: event.txHash,
       txMetadata,
+      provenance: processingProvenance ?? undefined,
+      sourceMetadata: sourceMetadata ?? undefined,
+      ...(transformation.transformedPayload !== null
+        ? { transformedPayload: transformation.transformedPayload }
+        : {}),
+      transformation: transformation.summary,
     });
     timer.end('persistence');
 
