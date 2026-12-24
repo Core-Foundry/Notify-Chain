@@ -2,10 +2,10 @@
 
 use super::*;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger, LedgerInfo},
-    token, Address, Env, String,
+    testutils::{Address as _, Events as _, Ledger, LedgerInfo},
+    token, Address, Env, String, Symbol, TryIntoVal,
 };
-use types::{SubmissionStatus, TaskStatus};
+use types::{DisputeOutcome, SubmissionStatus, TaskStatus};
 
 fn create_token_contract<'a>(env: &Env, admin: &Address) -> token::Client<'a> {
     let token_address = env.register_stellar_asset_contract(admin.clone());
@@ -249,6 +249,285 @@ fn test_approve_submission() {
 
     let submission = client.get_submission(&submission_id);
     assert_eq!(submission.status, SubmissionStatus::Approved);
+}
+
+#[test]
+fn test_acknowledge_submission_records_receipt_without_approval() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86400),
+        &1,
+fn test_approve_submission_distributes_reward_among_contributors() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let second_contributor = Address::generate(&env);
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let reward = 10_000_003_i128;
+
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Collaborative task"),
+        &String::from_str(&env, "Two contributors share the reward"),
+        &token_client.address,
+        &reward,
+        &(env.ledger().timestamp() + 86400),
+        &2,
+    );
+    let submission_id = client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://QmXxxx"),
+        &String::from_str(&env, "Work"),
+    );
+
+    client.acknowledge_submission(&task_id, &submission_id, &poster);
+
+    let acknowledgement = client
+        .get_submission_acknowledgement(&submission_id)
+        .unwrap();
+    assert_eq!(acknowledgement.task_id, task_id);
+    assert_eq!(acknowledgement.submission_id, submission_id);
+    assert_eq!(acknowledgement.acknowledged_by, poster);
+    assert_eq!(acknowledgement.acknowledged_at, env.ledger().timestamp());
+    assert_eq!(
+        client.get_submission(&submission_id).status,
+        SubmissionStatus::Pending
+    );
+
+    let events = env.events().all();
+    let (_contract, topics, data) = events.last().unwrap();
+    let topic: Symbol = topics.get(0).unwrap().try_into_val(&env).unwrap();
+    let action: Symbol = topics.get(1).unwrap().try_into_val(&env).unwrap();
+    assert_eq!(topic, soroban_sdk::symbol_short!("sub"));
+    assert_eq!(action, soroban_sdk::symbol_short!("received"));
+    let (event_task_id, event_submission_id, event_poster, event_timestamp): (
+        u64,
+        u64,
+        Address,
+        u64,
+    ) = data.try_into_val(&env).unwrap();
+    assert_eq!(event_task_id, task_id);
+    assert_eq!(event_submission_id, submission_id);
+    assert_eq!(event_poster, poster);
+    assert_eq!(event_timestamp, acknowledgement.acknowledged_at);
+}
+
+#[test]
+#[should_panic(expected = "SubmissionAlreadyAcknowledged")]
+fn test_acknowledge_submission_twice_fails() {
+        &String::from_str(&env, "ipfs://first"),
+        &String::from_str(&env, "First contribution"),
+    );
+    client.submit_work(
+        &task_id,
+        &second_contributor,
+        &String::from_str(&env, "ipfs://second"),
+        &String::from_str(&env, "Second contribution"),
+    );
+
+    let first_balance = token_client.balance(&contributor);
+    let second_balance = token_client.balance(&second_contributor);
+    let mut allocations = Vec::new(&env);
+    allocations.push_back(types::RewardAllocation {
+        recipient: contributor.clone(),
+        percentage_bps: 7000,
+    });
+    allocations.push_back(types::RewardAllocation {
+        recipient: second_contributor.clone(),
+        percentage_bps: 3000,
+    });
+
+    client.approve_submission_with_distribution(&task_id, &submission_id, &poster, &allocations);
+
+    assert_eq!(
+        token_client.balance(&contributor),
+        first_balance + 7_000_002
+    );
+    assert_eq!(
+        token_client.balance(&second_contributor),
+        second_balance + 3_000_001
+    );
+    assert_eq!(token_client.balance(&contract_id), 0);
+    assert_eq!(client.get_task(&task_id).status, TaskStatus::Completed);
+    assert_eq!(
+        client.get_submission(&submission_id).status,
+        SubmissionStatus::Approved
+    );
+}
+
+#[test]
+#[should_panic(expected = "InvalidRewardAllocation")]
+fn test_approve_submission_rejects_allocation_not_totaling_one_hundred_percent() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86400),
+        &1,
+    );
+    let submission_id = client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://contribution"),
+        &String::from_str(&env, "Work"),
+    );
+    let mut allocations = Vec::new(&env);
+    allocations.push_back(types::RewardAllocation {
+        recipient: contributor,
+        percentage_bps: 9999,
+    });
+
+    client.approve_submission_with_distribution(&task_id, &submission_id, &poster, &allocations);
+}
+
+#[test]
+#[should_panic(expected = "InvalidRewardAllocation")]
+fn test_approve_submission_rejects_allocation_over_one_hundred_percent() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86400),
+        &1,
+    );
+    let submission_id = client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://QmXxxx"),
+        &String::from_str(&env, "Work"),
+    );
+
+    client.acknowledge_submission(&task_id, &submission_id, &poster);
+    client.acknowledge_submission(&task_id, &submission_id, &poster);
+}
+
+#[test]
+#[should_panic(expected = "Unauthorized")]
+fn test_acknowledge_submission_requires_task_poster() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+        &String::from_str(&env, "ipfs://contribution"),
+        &String::from_str(&env, "Work"),
+    );
+    let mut allocations = Vec::new(&env);
+    allocations.push_back(types::RewardAllocation {
+        recipient: contributor.clone(),
+        percentage_bps: 6000,
+    });
+    allocations.push_back(types::RewardAllocation {
+        recipient: contributor,
+        percentage_bps: 5000,
+    });
+
+    client.approve_submission_with_distribution(&task_id, &submission_id, &poster, &allocations);
+}
+
+#[test]
+#[should_panic(expected = "InvalidRewardAllocation")]
+fn test_approve_submission_rejects_non_contributor_recipient() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let unsubmitted_recipient = Address::generate(&env);
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86400),
+        &1,
+    );
+    let submission_id = client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://QmXxxx"),
+        &String::from_str(&env, "Work"),
+    );
+
+    client.acknowledge_submission(&task_id, &submission_id, &contributor);
+        &String::from_str(&env, "ipfs://contribution"),
+        &String::from_str(&env, "Work"),
+    );
+    let mut allocations = Vec::new(&env);
+    allocations.push_back(types::RewardAllocation {
+        recipient: contributor,
+        percentage_bps: 5000,
+    });
+    allocations.push_back(types::RewardAllocation {
+        recipient: unsubmitted_recipient,
+        percentage_bps: 5000,
+    });
+
+    client.approve_submission_with_distribution(&task_id, &submission_id, &poster, &allocations);
+}
+
+#[test]
+fn test_approve_submission_distribution_rolls_back_if_a_transfer_fails() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let second_contributor = Address::generate(&env);
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let reward = 10_000_000_i128;
+    let task_id = client.create_task(
+        &poster,
+        &String::from_str(&env, "Task"),
+        &String::from_str(&env, "Description"),
+        &token_client.address,
+        &reward,
+        &(env.ledger().timestamp() + 86400),
+        &2,
+    );
+    let submission_id = client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://first"),
+        &String::from_str(&env, "First contribution"),
+    );
+    client.submit_work(
+        &task_id,
+        &second_contributor,
+        &String::from_str(&env, "ipfs://second"),
+        &String::from_str(&env, "Second contribution"),
+    );
+
+    token_client.transfer(&contract_id, &poster, &(reward / 2));
+    let mut allocations = Vec::new(&env);
+    allocations.push_back(types::RewardAllocation {
+        recipient: contributor.clone(),
+        percentage_bps: 5000,
+    });
+    allocations.push_back(types::RewardAllocation {
+        recipient: second_contributor.clone(),
+        percentage_bps: 5000,
+    });
+
+    let result = client.try_approve_submission_with_distribution(
+        &task_id,
+        &submission_id,
+        &poster,
+        &allocations,
+    );
+
+    assert!(result.is_err());
+    assert_eq!(token_client.balance(&contributor), 0);
+    assert_eq!(token_client.balance(&second_contributor), 0);
+    assert_eq!(token_client.balance(&contract_id), reward / 2);
+    assert_eq!(client.get_task(&task_id).status, TaskStatus::InProgress);
+    assert_eq!(
+        client.get_submission(&submission_id).status,
+        SubmissionStatus::Pending
+    );
 }
 
 #[test]
@@ -688,6 +967,155 @@ fn test_get_dispute_returns_correct_fields() {
 }
 
 #[test]
+fn test_dispute_evidence_query_starts_empty() {
+    let (env, poster, contributor, _, _, token_client, contract_id) =
+        setup_test_with_resolver();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let (_, _, dispute_id) =
+        create_disputed_task(&env, &client, &poster, &contributor, &token_client.address);
+
+    assert!(client
+        .get_dispute_evidence_references(&dispute_id)
+        .is_empty());
+}
+
+#[test]
+#[should_panic(expected = "DisputeNotFound")]
+fn test_dispute_evidence_query_rejects_unknown_dispute() {
+    let (env, _, _, _, _, _, contract_id) = setup_test_with_resolver();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    client.get_dispute_evidence_references(&99u64);
+}
+
+#[test]
+fn test_dispute_participants_can_register_evidence() {
+    let (env, poster, contributor, _, _, token_client, contract_id) =
+        setup_test_with_resolver();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let (_, _, dispute_id) =
+        create_disputed_task(&env, &client, &poster, &contributor, &token_client.address);
+    let poster_reference = String::from_str(&env, "https://example.com/evidence");
+    let contributor_reference = String::from_str(&env, "ipfs://bafybeievidence");
+
+    client.register_dispute_evidence(&dispute_id, &poster, &poster_reference);
+    client.register_dispute_evidence(&dispute_id, &contributor, &contributor_reference);
+
+    let references = client.get_dispute_evidence_references(&dispute_id);
+    assert_eq!(references.len(), 2);
+    let first = references.get(0).unwrap();
+    assert_eq!(first.dispute_id, dispute_id);
+    assert_eq!(first.submitted_by, poster);
+    assert_eq!(first.reference, poster_reference);
+    assert_eq!(first.submitted_at, env.ledger().timestamp());
+    let second = references.get(1).unwrap();
+    assert_eq!(second.submitted_by, contributor);
+    assert_eq!(second.reference, contributor_reference);
+
+    let events = env.events().all();
+    let (_contract, topics, data) = events.last().unwrap();
+    let topic: Symbol = topics.get(0).unwrap().try_into_val(&env).unwrap();
+    let action: Symbol = topics.get(1).unwrap().try_into_val(&env).unwrap();
+    assert_eq!(topic, soroban_sdk::symbol_short!("disp"));
+    assert_eq!(action, soroban_sdk::symbol_short!("evidence"));
+    let (event_dispute_id, event_submitter, event_reference, event_submitted_at): (
+        u64,
+        Address,
+        String,
+        u64,
+    ) = data.try_into_val(&env).unwrap();
+    assert_eq!(event_dispute_id, dispute_id);
+    assert_eq!(event_submitter, contributor);
+    assert_eq!(event_reference, second.reference);
+    assert_eq!(event_submitted_at, second.submitted_at);
+}
+
+#[test]
+fn test_non_participant_cannot_register_dispute_evidence() {
+    let (env, poster, contributor, _, _, token_client, contract_id) =
+        setup_test_with_resolver();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let (_, _, dispute_id) =
+        create_disputed_task(&env, &client, &poster, &contributor, &token_client.address);
+    let attacker = Address::generate(&env);
+
+    assert!(client
+        .try_register_dispute_evidence(
+            &dispute_id,
+            &attacker,
+            &String::from_str(&env, "https://example.com/evidence"),
+        )
+        .is_err());
+    assert!(client
+        .get_dispute_evidence_references(&dispute_id)
+        .is_empty());
+}
+
+#[test]
+fn test_invalid_evidence_reference_is_rejected() {
+    let (env, poster, contributor, _, _, token_client, contract_id) =
+        setup_test_with_resolver();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let (_, _, dispute_id) =
+        create_disputed_task(&env, &client, &poster, &contributor, &token_client.address);
+
+    for reference in ["", "ftp://example.com/evidence", "https://", "ipfs://"] {
+        assert!(client
+            .try_register_dispute_evidence(
+                &dispute_id,
+                &poster,
+                &String::from_str(&env, reference),
+            )
+            .is_err());
+    }
+    let oversized_reference = [b'a'; 2049];
+    assert!(client
+        .try_register_dispute_evidence(
+            &dispute_id,
+            &poster,
+            &String::from_bytes(&env, &oversized_reference),
+        )
+        .is_err());
+    assert!(client
+        .get_dispute_evidence_references(&dispute_id)
+        .is_empty());
+}
+
+#[test]
+fn test_resolved_dispute_rejects_evidence_registration() {
+    let (env, poster, contributor, _, resolver, token_client, contract_id) =
+        setup_test_with_resolver();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let (_, _, dispute_id) =
+        create_disputed_task(&env, &client, &poster, &contributor, &token_client.address);
+    client.resolve_dispute(
+        &dispute_id,
+        &resolver,
+        &String::from_str(&env, "Contributor wins"),
+    );
+
+    assert!(client
+        .try_register_dispute_evidence(
+            &dispute_id,
+            &poster,
+            &String::from_str(&env, "https://example.com/evidence"),
+        )
+        .is_err());
+}
+
+#[test]
+fn test_supported_dispute_outcomes_are_exposed() {
+    let (env, _, _, _, _, _, contract_id) = setup_test_with_resolver();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    let outcomes = client.get_supported_dispute_outcomes();
+    assert_eq!(outcomes.len(), 3);
+    assert_eq!(outcomes.get(0), Some(DisputeOutcome::ContributorPrevails));
+    assert_eq!(outcomes.get(1), Some(DisputeOutcome::TaskPosterPrevails));
+    assert_eq!(outcomes.get(2), Some(DisputeOutcome::NoChange));
+}
+
+#[test]
 #[should_panic(expected = "DisputeNotFound")]
 fn test_get_nonexistent_dispute_panics() {
     let (env, _, _, _, _, _, contract_id) = setup_test_with_resolver();
@@ -946,4 +1374,140 @@ fn test_custom_resolution_period_applied_to_new_disputes() {
 
     let dispute = client.get_dispute(&1u64);
     assert_eq!(dispute.resolution_deadline, now + 3_600);
+}
+
+// ============================================================================
+// Configurable review periods
+// ============================================================================
+
+fn create_open_task(
+    env: &Env,
+    client: &TaskBountyContractClient,
+    poster: &Address,
+    token_client: &token::Client,
+) -> u64 {
+    client.create_task(
+        poster,
+        &String::from_str(env, "Task"),
+        &String::from_str(env, "Description"),
+        &token_client.address,
+        &10_000_000,
+        &(env.ledger().timestamp() + 86400),
+        &3,
+    )
+}
+
+#[test]
+fn test_review_period_defaults_when_not_configured() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = create_open_task(&env, &client, &poster, &token_client);
+
+    assert_eq!(client.get_review_period(&task_id), storage::DEFAULT_REVIEW_PERIOD);
+}
+
+#[test]
+fn test_poster_can_configure_review_period() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = create_open_task(&env, &client, &poster, &token_client);
+
+    let three_days = 3 * 24 * 3600;
+    client.set_review_period(&task_id, &poster, &three_days);
+
+    assert_eq!(client.get_review_period(&task_id), three_days);
+}
+
+#[test]
+fn test_set_review_period_emits_event() {
+    use soroban_sdk::{symbol_short, testutils::Events, vec, IntoVal};
+
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = create_open_task(&env, &client, &poster, &token_client);
+
+    let period: u64 = 2 * 24 * 3600;
+    client.set_review_period(&task_id, &poster, &period);
+
+    let last = env.events().all().last().unwrap();
+    assert_eq!(
+        vec![&env, last],
+        vec![
+            &env,
+            (
+                contract_id.clone(),
+                (symbol_short!("review"), symbol_short!("period")).into_val(&env),
+                (task_id, poster.clone(), period).into_val(&env),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn test_review_periods_are_per_task() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let first = create_open_task(&env, &client, &poster, &token_client);
+    let second = create_open_task(&env, &client, &poster, &token_client);
+
+    client.set_review_period(&first, &poster, &(24 * 3600));
+
+    assert_eq!(client.get_review_period(&first), 24 * 3600);
+    assert_eq!(client.get_review_period(&second), storage::DEFAULT_REVIEW_PERIOD);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #3)")] // Unauthorized
+fn test_non_poster_cannot_configure_review_period() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = create_open_task(&env, &client, &poster, &token_client);
+
+    client.set_review_period(&task_id, &contributor, &(24 * 3600));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #27)")] // InvalidReviewPeriod
+fn test_review_period_below_minimum_rejected() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = create_open_task(&env, &client, &poster, &token_client);
+
+    client.set_review_period(&task_id, &poster, &(storage::MIN_REVIEW_PERIOD - 1));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #27)")] // InvalidReviewPeriod
+fn test_review_period_above_maximum_rejected() {
+    let (env, poster, _, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = create_open_task(&env, &client, &poster, &token_client);
+
+    client.set_review_period(&task_id, &poster, &(storage::MAX_REVIEW_PERIOD + 1));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #5)")] // InvalidTaskStatus
+fn test_review_period_locked_after_first_submission() {
+    let (env, poster, contributor, _, token_client, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+    let task_id = create_open_task(&env, &client, &poster, &token_client);
+
+    client.submit_work(
+        &task_id,
+        &contributor,
+        &String::from_str(&env, "ipfs://QmXxxx"),
+        &String::from_str(&env, "Completed work"),
+    );
+
+    client.set_review_period(&task_id, &poster, &(24 * 3600));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #1)")] // TaskNotFound
+fn test_review_period_for_unknown_task_rejected() {
+    let (env, poster, _, _, _, contract_id) = setup_test();
+    let client = TaskBountyContractClient::new(&env, &contract_id);
+
+    client.set_review_period(&999, &poster, &(24 * 3600));
 }

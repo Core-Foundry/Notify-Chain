@@ -6,6 +6,12 @@ Stellar RPC and the Stellar JavaScript SDK used by NotifyChain
 [contract event reference](CONTRACT_EVENT_REFERENCE.md), which lists the
 NotifyChain event names and fields.
 
+For ready-made TypeScript decoders that map NotifyChain contract events to
+application-level objects — including typed accessors and offline-reproducible
+tests — see
+[Contract Event Decoding Examples in TypeScript](docs/CONTRACT_EVENT_DECODING_TYPESCRIPT.md)
+and the runnable package under [`examples/event-decoding/`](examples/event-decoding/).
+
 ## 1. What an RPC event contains
 
 `getEvents` returns an event envelope with ledger and transaction context, an

@@ -553,7 +553,10 @@ fn test_state_preserved_after_unpause_cycle() {
     client.unpause(&admin);
 
     let fetched = client.get(&id);
-    assert_eq!(fetched.name, name, "Group data must survive pause/unpause cycle");
+    assert_eq!(
+        fetched.name, name,
+        "Group data must survive pause/unpause cycle"
+    );
     assert_eq!(
         fetched.creator, creator,
         "Group creator must survive pause/unpause cycle"
