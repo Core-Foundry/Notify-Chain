@@ -184,7 +184,15 @@ paths:
       summary: List indexed events
       description: |
         Returns events from the in-process event registry. The optional `limit`
-        query parameter caps the number of events returned.
+        query parameter caps the number of events returned. The optional
+        `network` parameter restricts results to a configured network identifier.
+        query parameter caps the number of events returned. Sorting defaults to
+        Supports HTTP response negotiation via `Accept-Encoding: gzip` or
+        `Accept-Encoding: deflate`. Responses below the configured threshold,
+        SSE responses, and clients requesting `identity` remain uncompressed. Sorting defaults to
+        `receivedAt` descending. Supported `sortBy` fields are `ledger`,
+        `receivedAt`, `eventName`, `eventId`, `contractAddress`, and `type`.
+        `sortOrder` accepts `asc` or `desc`.
       operationId: listEvents
       parameters:
         - name: limit
@@ -194,6 +202,28 @@ paths:
           schema:
             type: integer
             minimum: 1
+        - name: network
+          in: query
+          required: false
+          description: Configured Stellar network identifier.
+          schema:
+            type: string
+        - name: sortBy
+          in: query
+          required: false
+          description: Metadata field used to sort events.
+          schema:
+            type: string
+            enum: [ledger, receivedAt, eventName, eventId, contractAddress, type]
+            default: receivedAt
+        - name: sortOrder
+          in: query
+          required: false
+          description: Sort direction.
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
       responses:
         '200':
           description: Event list.
@@ -209,6 +239,9 @@ paths:
                         properties:
                           count:
                             type: integer
+                          network:
+                            type: string
+                            nullable: true
                           events:
                             type: array
                             items:
@@ -221,11 +254,86 @@ paths:
                     - eventId: evt-123
                       contractAddress: CXXXX...
                       eventName: transfer
+                      network: testnet
                       ledger: 1000
                       type: notification
                       topic: ['transfer']
                       value: '100'
                       receivedAt: 1700000000000
+        '400':
+          description: Unknown network identifier.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Stored event metadata uses an unsupported version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/events/batch:
+    get:
+      tags: [Events]
+      summary: Retrieve indexed events in a batch
+      description: |
+        Retrieves all matches for the requested event IDs. Duplicate IDs are
+        deduplicated in first-requested order. IDs matching multiple contracts
+        return every matching event. Missing IDs are listed in `missingIds`.
+        The configurable batch maximum defaults to 100 and cannot exceed 1000.
+      operationId: getEventsBatch
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          description: Comma-separated or repeated event IDs.
+          schema:
+            type: string
+        - name: network
+          in: query
+          required: false
+          description: Configured Stellar network identifier.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Matched events and identifiers that were not found.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          count: { type: integer }
+                          requestedCount: { type: integer }
+                          network:
+                            type: string
+                            nullable: true
+                          missingIds:
+                            type: array
+                            items:
+                              type: string
+                          events:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/DisplayEvent'
+        '400':
+          description: Empty IDs, unknown network, or batch exceeds the configured maximum.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Stored event metadata uses an unsupported version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 
   /api/events/history:
     get:
@@ -234,7 +342,10 @@ paths:
       description: |
         Returns events whose ledger number falls within the inclusive
         `[fromLedger, toLedger]` range. The range must not exceed 10 000
-        ledgers.
+        ledgers. The optional `network` parameter restricts results to a
+        configured network identifier.
+        ledgers. The same `sortBy` and `sortOrder` options are supported; sorting
+        defaults to `receivedAt` descending.
       operationId: getEventsByLedgerRange
       parameters:
         - name: fromLedger
@@ -249,6 +360,26 @@ paths:
           schema:
             type: integer
             minimum: 0
+        - name: network
+          in: query
+          required: false
+          description: Configured Stellar network identifier.
+          schema:
+            type: string
+        - name: sortBy
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [ledger, receivedAt, eventName, eventId, contractAddress, type]
+            default: receivedAt
+        - name: sortOrder
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
       responses:
         '200':
           description: Events within the range.
@@ -265,16 +396,95 @@ paths:
                           count: { type: integer }
                           startLedger: { type: integer }
                           endLedger: { type: integer }
+                          network:
+                            type: string
+                            nullable: true
                           events:
                             type: array
                             items:
                               $ref: '#/components/schemas/DisplayEvent'
         '400':
-          description: Invalid ledger range.
+          description: Invalid ledger range or unknown network identifier.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Stored event metadata uses an unsupported version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/events/aggregations:
+    get:
+      tags: [Events]
+      summary: Aggregate available events by contract method or category
+      description: |
+        Groups the events currently available in the listener's event registry
+        by their associated contract method (default) or notification category,
+        over the configured aggregation window. Every in-window event is counted
+        exactly once, either in a group or in the unmapped bucket; unsupported
+        metadata (missing event name, uncatalogued events, or a catalog entry
+        lacking the requested dimension) is reported with a per-reason
+        breakdown rather than dropped.
+      operationId: getEventAggregations
+      parameters:
+        - name: groupBy
+          in: query
+          schema: { type: string, enum: [method, category], default: method }
+        - name: windowMs
+          in: query
+          schema: { type: integer, minimum: 1000, maximum: 2592000000 }
+      responses:
+        '200':
+          description: Aggregation snapshot whose group counts reconcile with the underlying event records.
+  /api/events/records/{eventId}:
+    parameters:
+      - name: eventId
+        in: path
+        required: true
+        schema: { type: string }
+        description: Soroban event identifier.
+      - name: contractAddress
+        in: query
+        required: true
+        schema: { type: string }
+        description: Stellar contract address (56 characters starting with `C`).
+    get:
+      tags: [Events]
+      summary: Retrieve a single event record (active or archived)
+      description: |
+        Returns the event record from active storage (`processed_events`) if
+        present, otherwise falls back to archival storage
+        (`notification_archive`). Every response carries `origin` and `archived`
+        to identify the storage tier; archived responses additionally carry
+        `archivedAt` and the archived record shape so they remain
+        distinguishable from active records.
+      operationId: getEventRecord
+      responses:
+        '200':
+          description: Event record found; `origin` identifies the storage tier.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/EventAggregationSnapshot'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '405':
+          description: Method not allowed; only GET is supported.
+                        $ref: '#/components/schemas/EventRecordResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/events/stream:
     get:
@@ -2077,6 +2287,7 @@ components:
 
     DisplayEvent:
       type: object
+      required: [eventId, contractAddress, network, ledger, type, topic, value, receivedAt]
       properties:
         eventId:
           type: string
@@ -2085,6 +2296,9 @@ components:
         eventName:
           type: string
           nullable: true
+        network:
+          type: string
+          description: Network identifier used to retrieve the event.
         ledger:
           type: number
         type:
@@ -2099,6 +2313,19 @@ components:
           type: string
         receivedAt:
           type: number
+        metadataVersion:
+          type: integer
+          description: Normalized transaction metadata version (currently 2).
+        txMetadata:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Current transaction metadata representation.
+        rawTxMetadata:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Original metadata representation retained for migration safety.
 
     # ── Scheduling ─────────────────────────────────────────────────────────
     ScheduleNotificationInput:
@@ -2322,6 +2549,73 @@ components:
         errorBreakdown:
           type: object
           additionalProperties: true
+
+    # ── Event aggregation (#1318) ───────────────────────────────────────────
+    EventAggregationSnapshot:
+      type: object
+      required: [dimension, windowMs, totalEventsConsidered, groupedEvents, unmappedEvents]
+      properties:
+        dimension:
+          type: string
+          enum: [method, category]
+        windowMs:
+          type: integer
+        windowStart:
+          type: integer
+        windowEnd:
+          type: integer
+        totalEventsConsidered:
+          type: integer
+        eventsOutsideWindow:
+          type: integer
+        groupedEvents:
+          type: integer
+        unmappedEvents:
+          type: integer
+        countsReconciled:
+          type: boolean
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              key: { type: string }
+              count: { type: integer }
+              category: { type: string, nullable: true }
+              contractMethod: { type: string, nullable: true }
+        unmapped:
+          type: object
+          properties:
+            reasons:
+              type: object
+              additionalProperties: { type: integer }
+            unsupportedEventNames:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  count: { type: integer }
+    EventRecordResult:
+      type: object
+      required: [origin, archived, record]
+      description: >
+        Discriminated union: `origin` and `archived` identify the storage tier;
+        archived records additionally carry `archivedAt`.
+      properties:
+        origin:
+          type: string
+          enum: [active, archived]
+        archived:
+          type: boolean
+        archivedAt:
+          type: string
+          description: ISO timestamp of archival; present only when origin is `archived`.
+        record:
+          type: object
+          description: >
+            Active records match ProcessedEventRecord; archived records match
+            ArchivedNotification. The `origin` field distinguishes the shape.
 
     RateLimitMetrics:
       type: object

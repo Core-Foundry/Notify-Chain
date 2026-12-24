@@ -1,0 +1,32 @@
+{
+  "name": "contract-event-decoding-examples",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Runnable TypeScript examples decoding NotifyChain Soroban contract events into application-level objects (issue #1352).",
+  "scripts": {
+    "start": "ts-node src/index.ts",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "jest"
+  },
+  "keywords": [
+    "soroban",
+    "stellar",
+    "typescript",
+    "event-decoding",
+    "notifychain"
+  ],
+  "author": "NotifyChain Contributors",
+  "license": "MIT",
+  "dependencies": {
+    "@stellar/stellar-sdk": "^15.1.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.1.1",
+    "jest": "^30.4.2",
+    "ts-jest": "^29.4.12",
+    "ts-node": "^10.9.2",
+    "typescript": "~5.7.2"
+  }
+}

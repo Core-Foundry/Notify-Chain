@@ -78,6 +78,9 @@ export interface VersionedRoute {
 export const ROUTE_CATALOG: ReadonlyArray<VersionedRoute> = [
   // ── v1 active routes ──────────────────────────────────────────────────────
   { method: 'GET', path: '/api/events', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/events/batch', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/events/aggregations', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/events/records/:eventId', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/status', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/indexing/health', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/analytics', version: 'v1', status: 'active' },
@@ -89,6 +92,13 @@ export const ROUTE_CATALOG: ReadonlyArray<VersionedRoute> = [
   { method: 'GET', path: '/api/notifications/history', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/notifications/search', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/notifications/health', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/notifications/dead-letter', version: 'v1', status: 'active' },
+  {
+    method: 'POST',
+    path: '/api/notifications/dead-letter/:id/retry',
+    version: 'v1',
+    status: 'active',
+  },
   { method: 'POST', path: '/api/schedule', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/schedule/stats', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/schedule/execution-metrics', version: 'v1', status: 'active' },

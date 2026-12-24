@@ -183,13 +183,16 @@ Returns the last report produced by the notification health monitor.
 
 ### GET /api/events
 
-Returns all stored contract events, newest first.
+Returns stored contract events, newest first. Each event includes its `network`
+identifier. When omitted, the `network` query parameter does not filter results,
+preserving the existing all-events behavior.
 
 **Query Parameters**
 
 | Name  | Type   | Required | Description                                                |
 | ----- | ------ | -------- | ---------------------------------------------------------- |
 | limit | number | No       | Maximum number of events to return (default: 20, max: 100) |
+| network | string | No | Configured Stellar network identifier to filter by |
 
 **Response `200`**
 
@@ -201,6 +204,7 @@ Returns all stored contract events, newest first.
       "eventId": "0000000000000000-1",
       "contractAddress": "CCEMX6JKPEUGYAOU4YZP3WBXGPWK7AEFDEDLRXFIDIJPQFMRXTHUVIO",
       "eventName": "autoshare_created",
+      "network": "testnet",
       "ledger": 12345,
       "type": "contract",
       "topic": ["autoshare_created", "GABC..."],
@@ -217,12 +221,56 @@ Returns all stored contract events, newest first.
 | eventId         | string       | Soroban event ID (`ledger-index` format)                 |
 | contractAddress | string       | Contract that emitted the event                          |
 | eventName       | string\|null | Decoded event name (first topic symbol), if decodeable   |
+| network         | string       | Network identifier used to retrieve the event            |
 | ledger          | number       | Ledger sequence containing the event                     |
 | type            | string       | Always `"contract"` for Soroban events                   |
 | topic           | string[]     | Decoded event topics                                     |
 | value           | string       | Base64-encoded XDR event data                            |
 | txHash          | string       | Transaction hash                                         |
 | receivedAt      | number       | Unix timestamp (ms) when the listener received the event |
+
+An unknown `network` identifier returns `400` with the configured network
+identifiers in the error details. Configure accepted query identifiers with
+`STELLAR_NETWORK_IDENTIFIERS`; the active `STELLAR_NETWORK` is always accepted.
+When transaction metadata is present, responses include `metadataVersion: 2`,
+the normalized `txMetadata`, and `rawTxMetadata` so the stored representation
+remains recoverable. Version 1 metadata (the legacy transaction fields,
+without required `metadataStatus` and `missingFields`) is mapped to version 2;
+omitted nullable values are normalized to `null` and status is inferred.
+Version 2 is the current complete shape. Unsupported versions return `422`.
+
+### GET /api/events/batch
+
+Retrieves events by one or more event IDs in a single request.
+
+**Query Parameters**
+
+| Name | Type | Required | Description |
+| ---- | ---- | -------- | ----------- |
+| ids | string | Yes | Comma-separated event IDs; repeated `ids` parameters are also accepted |
+| network | string | No | Configured network identifier used to scope the lookup |
+
+The batch size defaults to 100 requested IDs and is configurable using
+`EVENTS_API_MAX_EVENT_BATCH_SIZE` from 1 to 1000. Duplicate IDs are processed
+once, in their first-requested order. If an ID matches events from multiple
+contracts, all matching events are returned. The response includes
+`requestedCount`, `missingIds`, and `network`; omitted network context means
+the lookup was not network-filtered.
+
+**Response `200`**
+
+```json
+{
+  "count": 1,
+  "requestedCount": 2,
+  "network": "testnet",
+  "missingIds": ["not-found"],
+  "events": [{ "eventId": "evt-1", "network": "testnet" }]
+}
+```
+
+Invalid/empty IDs, unknown networks, or a request above the configured limit
+return `400`.
 
 ---
 

@@ -39,7 +39,10 @@ fn test_next_nonce_starts_at_zero() {
     let client = AutoShareContractClient::new(&t.env, &t.autoshare_contract);
     assert_eq!(client.get_next_nonce(&t.admin, &NonceOperation::Pause), 0);
     assert!(!client.is_nonce_consumed(&t.admin, &NonceOperation::Pause, &0));
-    assert_eq!(client.get_nonce_record(&t.admin, &NonceOperation::Pause, &0), None);
+    assert_eq!(
+        client.get_nonce_record(&t.admin, &NonceOperation::Pause, &0),
+        None
+    );
 }
 
 #[test]
@@ -161,7 +164,10 @@ fn test_nonces_are_scoped_per_operation() {
 
     assert_eq!(client.get_next_nonce(&t.admin, &NonceOperation::Pause), 1);
     assert_eq!(client.get_next_nonce(&t.admin, &NonceOperation::Unpause), 1);
-    assert_eq!(client.get_next_nonce(&t.admin, &NonceOperation::TransferAdmin), 0);
+    assert_eq!(
+        client.get_next_nonce(&t.admin, &NonceOperation::TransferAdmin),
+        0
+    );
 }
 
 #[test]
@@ -174,7 +180,13 @@ fn test_nonces_are_scoped_per_signer() {
     let id_a = make_id(&t.env, 1);
     let id_b = make_id(&t.env, 2);
     let title = String::from_str(&t.env, "Nonce test");
-    client.schedule_notification(&id_a, &creator, &3_600, &title, &NotificationPriority::Medium);
+    client.schedule_notification(
+        &id_a,
+        &creator,
+        &3_600,
+        &title,
+        &NotificationPriority::Medium,
+    );
     client.schedule_notification(&id_b, &other, &3_600, &title, &NotificationPriority::Medium);
 
     client.revoke_notification_with_nonce(&id_a, &creator, &0, &contract, &VALID_UNTIL);

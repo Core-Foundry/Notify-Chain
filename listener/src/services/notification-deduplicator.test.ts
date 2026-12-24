@@ -1,5 +1,6 @@
 import { NotificationDeduplicator, generateFingerprint } from './notification-deduplicator';
 import logger from '../utils/logger';
+import crypto from 'crypto';
 
 jest.mock('../utils/logger', () => ({
   __esModule: true,
@@ -9,9 +10,28 @@ jest.mock('../utils/logger', () => ({
 const mockLogger = logger as jest.Mocked<typeof logger>;
 
 describe('generateFingerprint', () => {
-  it('combines contractAddress and eventId', () => {
+  it('preserves the default contractAddress and eventId fingerprint', () => {
     const fp = generateFingerprint('event-42', 'CABC123');
-    expect(fp).toBe('CABC123:event-42');
+    expect(fp).toBe(crypto.createHash('sha256').update('CABC123:event-42').digest('hex'));
+  });
+
+  it('preserves network isolation in the default scope', () => {
+    const testnet = generateFingerprint('event-42', 'CABC123', 'testnet');
+    const mainnet = generateFingerprint('event-42', 'CABC123', 'mainnet');
+
+    expect(testnet).toBe(
+      crypto.createHash('sha256').update('testnet:CABC123:event-42').digest('hex'),
+    );
+    expect(testnet).not.toBe(mainnet);
+  });
+
+  it('keeps explicit scopes equivalent to the matching legacy identity', () => {
+    expect(generateFingerprint('event-42', 'CABC123', '', 'contract-event')).toBe(
+      generateFingerprint('event-42', 'CABC123'),
+    );
+    expect(generateFingerprint('event-42', 'CABC123', 'testnet', 'network-contract-event')).toBe(
+      generateFingerprint('event-42', 'CABC123', 'testnet'),
+    );
   });
 
   it('produces different fingerprints for different event ids', () => {
@@ -24,6 +44,27 @@ describe('generateFingerprint', () => {
     const fp1 = generateFingerprint('event-1', 'CABC123');
     const fp2 = generateFingerprint('event-1', 'CXYZ999');
     expect(fp1).not.toBe(fp2);
+  });
+
+  it('uses only the event ID in the event scope', () => {
+    const first = generateFingerprint('event-1', 'CABC123', '', 'event');
+    const second = generateFingerprint('event-1', 'CXYZ999', '', 'event');
+
+    expect(first).toBe(second);
+    expect(generateFingerprint('event-2', 'CABC123', '', 'event')).not.toBe(first);
+  });
+
+  it('isolates the network-contract-event scope by network', () => {
+    const testnet = generateFingerprint('event-1', 'CABC123', 'testnet', 'network-contract-event');
+    const mainnet = generateFingerprint('event-1', 'CABC123', 'mainnet', 'network-contract-event');
+
+    expect(testnet).not.toBe(mainnet);
+  });
+
+  it('requires a network when a network-scoped identity is selected', () => {
+    expect(() => generateFingerprint('event-1', 'CABC123', '', 'network-event')).toThrow(
+      'Deduplication scope "network-event" requires a non-empty network',
+    );
   });
 });
 

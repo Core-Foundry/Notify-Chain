@@ -60,6 +60,40 @@ describe('EventRegistry', () => {
     expect(registry.getEvents()[0].eventName).toBe('WorkSubmitted');
   });
 
+  it('associates processing provenance without changing the raw payload', () => {
+    const registry = new EventRegistry(5);
+    registry.addFromInput({
+      eventId: 'evt-provenance',
+      contractAddress: 'CABC',
+      eventName: 'TaskCreated',
+      ledger: 100,
+      type: 'contract',
+      topic: [xdr.ScVal.scvSymbol('TaskCreated')],
+      value: xdr.ScVal.scvU32(42),
+      provenance: {
+        origin: {
+          network: 'testnet',
+          contract: 'CABC',
+          ledger: 100,
+          ingestionPath: 'rpc-poll',
+        },
+        stages: ['rpc-retrieval', 'payload-validation', 'event-normalization', 'registry-storage'],
+      },
+    });
+
+    const event = registry.getEvents()[0];
+    expect(registry.getProvenance('evt-provenance', 'CABC')).toEqual(event.provenance);
+    expect(event.rawPayload).toEqual({
+      eventId: 'evt-provenance',
+      contractAddress: 'CABC',
+      eventName: 'TaskCreated',
+      ledger: 100,
+      type: 'contract',
+      topic: ['TaskCreated'],
+      value: '42',
+    });
+  });
+
   it('caps stored events at maxEvents', () => {
     const registry = new EventRegistry(3);
 
@@ -84,6 +118,26 @@ describe('EventRegistry', () => {
       expect.objectContaining({ maxEvents: 3, evicted: 1 }),
     );
     expect(mockedLogger.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the requested event page from newest to older offsets', () => {
+    const registry = new EventRegistry(10);
+
+    for (let i = 1; i <= 5; i++) {
+      registry.addFromInput({
+        eventId: `evt-${i}`,
+        contractAddress: 'CABC',
+        eventName: 'TaskCreated',
+        ledger: i,
+        type: 'contract',
+        topic: [],
+        value: xdr.ScVal.scvU32(i),
+      });
+    }
+
+    expect(registry.getEvents(2, 0).map((event) => event.eventId)).toEqual(['evt-4', 'evt-5']);
+    expect(registry.getEvents(2, 2).map((event) => event.eventId)).toEqual(['evt-2', 'evt-3']);
+    expect(registry.getEvents(2, 10)).toEqual([]);
   });
 
   it('does not add the same event more than once during retention', () => {
@@ -143,5 +197,38 @@ describe('EventRegistry', () => {
     }
 
     expect(registry.getEventsByLedgerRange(20, 30).map((event) => event.ledger)).toEqual([20, 30]);
+  });
+
+  it('sorts event lists by ledger in ascending and descending order', () => {
+    const registry = new EventRegistry(10);
+    registry.addFromInput({
+      eventId: 'evt-high',
+      contractAddress: 'CABC',
+      eventName: 'TaskCreated',
+      ledger: 30,
+      type: 'contract',
+      topic: [xdr.ScVal.scvSymbol('TaskCreated')],
+      value: xdr.ScVal.scvU32(30),
+    });
+    registry.addFromInput({
+      eventId: 'evt-low',
+      contractAddress: 'CABC',
+      eventName: 'TaskCreated',
+      ledger: 10,
+      type: 'contract',
+      topic: [xdr.ScVal.scvSymbol('TaskCreated')],
+      value: xdr.ScVal.scvU32(10),
+    });
+
+    expect(
+      registry
+        .getEvents(undefined, { sortBy: 'ledger', sortOrder: 'asc' })
+        .map((event) => event.ledger),
+    ).toEqual([10, 30]);
+    expect(
+      registry
+        .getEvents(undefined, { sortBy: 'ledger', sortOrder: 'desc' })
+        .map((event) => event.ledger),
+    ).toEqual([30, 10]);
   });
 });

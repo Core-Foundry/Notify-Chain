@@ -121,7 +121,11 @@ function validateDestinationConfig(
 ): DestinationValidationErrors {
   const errors: DestinationValidationErrors = {};
   const specs = DESTINATION_PROVIDER_FIELDS[provider];
-  const allowedSettingKeys = new Set(specs.filter((f) => !f.secret).map((f) => f.key));
+  const allowedSettingKeys = new Set([
+    ...specs.filter((f) => !f.secret).map((f) => f.key),
+    'deliveryLimit',
+    'deliveryIntervalMs',
+  ]);
   const allowedSecretKeys = new Set(specs.filter((f) => f.secret).map((f) => f.key));
 
   for (const key of Object.keys(settings)) {
@@ -137,6 +141,22 @@ function validateDestinationConfig(
 
   if (!enabled) {
     return errors;
+  }
+
+  const deliveryLimit = settings.deliveryLimit?.trim();
+  const deliveryIntervalMs = settings.deliveryIntervalMs?.trim();
+  if (deliveryLimit || deliveryIntervalMs) {
+    if (!deliveryLimit) {
+      errors.deliveryLimit = 'Required when deliveryIntervalMs is set.';
+    } else if (!/^[1-9]\d*$/.test(deliveryLimit)) {
+      errors.deliveryLimit = 'Must be a positive integer.';
+    }
+
+    if (!deliveryIntervalMs) {
+      errors.deliveryIntervalMs = 'Required when deliveryLimit is set.';
+    } else if (!/^[1-9]\d*$/.test(deliveryIntervalMs)) {
+      errors.deliveryIntervalMs = 'Must be a positive integer.';
+    }
   }
 
   for (const field of specs) {
