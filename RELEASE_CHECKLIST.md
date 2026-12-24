@@ -40,7 +40,7 @@ This document provides a repeatable release checklist to ensure all necessary st
 
 ### 2. Production Deployment
 - [ ] Take a snapshot/backup of the production database.
-- [ ] Deploy smart contracts to mainnet (if applicable) and verify addresses.
+- [ ] Deploy smart contracts to mainnet (if applicable) and verify addresses — see [docs/CONTRACT_DEPLOYMENT_VERIFICATION.md](docs/CONTRACT_DEPLOYMENT_VERIFICATION.md)
 - [ ] Apply database migrations to the production environment.
 - [ ] Deploy backend and frontend applications to production.
 

@@ -7,6 +7,10 @@ import { preferenceStore } from '../store/preference-store';
 import { PreferencesUpdateInput } from '../types/preferences';
 import { NotificationAPI } from '../services/notification-api';
 import { ApiCredentialService } from '../services/api-credential-service';
+import {
+  rpcThrottleController,
+  type RpcThrottleSnapshot,
+} from '../services/rpc-throttle-controller';
 import { handleCredentialRoutes } from './credentials-api';
 import { authorizeRequest, principalClientId, type AuthPrincipal } from './api-key-auth';
 import {
@@ -252,6 +256,12 @@ interface IndexingHealthResponse {
    */
   processingDelayMs: number | null;
   lastIngestedAt: string | null;
+  /**
+   * Adaptive Stellar RPC throttle state (#1255): counters for detected
+   * provider rate-limit responses, the pause currently in force, and the
+   * effective poll interval. Null when adaptive handling is not configured.
+   */
+  rpcThrottle: RpcThrottleSnapshot | null;
   detail?: string;
 }
 
@@ -382,6 +392,7 @@ async function buildStatusResponse(options: EventsServerOptions): Promise<{
     error?: string;
   }>;
   timestamp: string;
+  rpcThrottle: RpcThrottleSnapshot | null;
 }> {
   const contractStatuses = await Promise.all(
     (options.contractAddresses ?? []).map(async (contractConfig) => {
@@ -396,6 +407,9 @@ async function buildStatusResponse(options: EventsServerOptions): Promise<{
   return {
     timestamp: new Date().toISOString(),
     contracts: contractStatuses,
+    rpcThrottle: rpcThrottleController.isEnabled()
+      ? rpcThrottleController.snapshot()
+      : null,
   };
 }
 
@@ -916,6 +930,9 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         processingDelayMs,
         lastIngestedAt: ingestion.lastIngestedAt
           ? new Date(ingestion.lastIngestedAt).toISOString()
+          : null,
+        rpcThrottle: rpcThrottleController.isEnabled()
+          ? rpcThrottleController.snapshot()
           : null,
         detail: derived.detail ?? networkTip.errorDetail,
       };
