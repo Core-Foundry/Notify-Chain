@@ -660,12 +660,21 @@ export class EventSubscriber {
   ): Promise<boolean> {
     correlationId = correlationId || requestId || generateCorrelationId();
     const eventStart = Date.now();
+    const normalizationStart = Date.now();
     timer.start('decodeValidation');
     const normalized = normalizeSorobanEvent(event, {
       contractAddress: contractConfig.address,
       network: this.config.stellarNetwork,
       ingestionPath: this.lastCursors.has(contractConfig.address) ? 'rpc-poll' : 'backfill',
       processingStages: ['payload-validation', 'event-normalization'],
+    });
+    logger.info('Event processing stage complete', {
+      requestId: correlationId,
+      correlationId,
+      contractAddress: contractConfig.address,
+      eventId: event.id,
+      stage: 'normalization',
+      durationMs: Date.now() - normalizationStart,
     });
     if (!normalized.ok) {
       timer.end('decodeValidation');
