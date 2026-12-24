@@ -40,6 +40,21 @@ pub fn emit_work_submitted(
             work_url.clone(),
             EventSchemaId::new(EVENT_SCHEMA_SUBMISSION),
         ),
+        ),
+    );
+}
+
+/// Emit SubmissionAcknowledged event
+pub fn emit_submission_acknowledged(
+    env: &Env,
+    task_id: u64,
+    submission_id: u64,
+    poster: &Address,
+    acknowledged_at: u64,
+) {
+    env.events().publish(
+        (symbol_short!("sub"), symbol_short!("received")),
+        (task_id, submission_id, poster.clone(), acknowledged_at),
     );
 }
 
@@ -78,6 +93,15 @@ pub fn emit_submission_rejected(
             contributor.clone(),
             EventSchemaId::new(EVENT_SCHEMA_SUBMISSION),
         ),
+    );
+}
+
+/// Emit ReviewPeriodSet event: the task creator configured how long they
+/// have to review each submission.
+pub fn emit_review_period_set(env: &Env, task_id: u64, poster: &Address, period: u64) {
+    env.events().publish(
+        (symbol_short!("review"), symbol_short!("period")),
+        (task_id, poster.clone(), period),
     );
 }
 
@@ -133,6 +157,25 @@ pub fn emit_dispute_resolved(
             resolver.clone(),
             ruling.clone(),
             EventSchemaId::new(EVENT_SCHEMA_DISPUTE),
+        ),
+    );
+}
+
+/// Emit DisputeEvidenceRegistered event
+pub fn emit_dispute_evidence_registered(
+    env: &Env,
+    dispute_id: u64,
+    submitter: &Address,
+    reference: &String,
+    submitted_at: u64,
+) {
+    env.events().publish(
+        (symbol_short!("disp"), symbol_short!("evidence")),
+        (
+            dispute_id,
+            submitter.clone(),
+            reference.clone(),
+            submitted_at,
         ),
     );
 }

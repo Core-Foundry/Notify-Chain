@@ -157,6 +157,14 @@ describe('EventSubscriber', () => {
         })
       );
       expect(mockLogger.info).toHaveBeenCalledWith(
+        'Event processing stage complete',
+        expect.objectContaining({
+          eventId: 'event-abc',
+          stage: 'normalization',
+          durationMs: expect.any(Number),
+        }),
+      );
+      expect(mockLogger.info).toHaveBeenCalledWith(
         'Event processing complete',
         expect.objectContaining({
           eventId: 'event-abc',

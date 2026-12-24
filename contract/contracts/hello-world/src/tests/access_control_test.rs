@@ -155,7 +155,10 @@ mod admin_only {
                 msg.contains("Unauthorized") || msg.contains("8")
             }
         };
-        assert!(!unauthorized_panic, "admin must pass authorization for withdraw");
+        assert!(
+            !unauthorized_panic,
+            "admin must pass authorization for withdraw"
+        );
     }
 
     #[test]
@@ -265,13 +268,7 @@ mod admin_only {
     fn test_configure_notification_limits_authorized_admin_succeeds() {
         let test_env = setup_test_env();
         let client = AutoShareContractClient::new(&test_env.env, &test_env.autoshare_contract);
-        client.configure_notification_limits(
-            &test_env.admin,
-            &1024u32,
-            &ONE_DAY,
-            &60u64,
-            &25u32,
-        );
+        client.configure_notification_limits(&test_env.admin, &1024u32, &ONE_DAY, &60u64, &25u32);
         let limits = client.get_notification_limits();
         assert_eq!(limits.max_payload_size, 1024u32);
         assert_eq!(limits.max_expiration_seconds, ONE_DAY);
@@ -285,13 +282,7 @@ mod admin_only {
         let test_env = setup_test_env();
         let client = AutoShareContractClient::new(&test_env.env, &test_env.autoshare_contract);
         let attacker = Address::generate(&test_env.env);
-        client.configure_notification_limits(
-            &attacker,
-            &1024u32,
-            &ONE_DAY,
-            &60u64,
-            &25u32,
-        );
+        client.configure_notification_limits(&attacker, &1024u32, &ONE_DAY, &60u64, &25u32);
     }
 
     #[test]
@@ -311,7 +302,10 @@ mod admin_only {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.configure_notification_limits(&attacker, &10u32, &ONE_DAY, &1u64, &1u32);
         }));
-        assert!(result.is_err(), "unauthorized admin-role call must be rejected");
+        assert!(
+            result.is_err(),
+            "unauthorized admin-role call must be rejected"
+        );
     }
 }
 
@@ -534,7 +528,10 @@ mod creator_or_admin_notifications {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.cancel_notification(&id, &attacker);
         }));
-        assert!(result.is_err(), "unauthorized cancel_notification must be rejected");
+        assert!(
+            result.is_err(),
+            "unauthorized cancel_notification must be rejected"
+        );
     }
 
     // ————————————————————————————————————————————————————————————————————————
@@ -589,7 +586,10 @@ mod creator_or_admin_notifications {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.revoke_notification(&id, &attacker);
         }));
-        assert!(result.is_err(), "unauthorized revoke_notification must be rejected");
+        assert!(
+            result.is_err(),
+            "unauthorized revoke_notification must be rejected"
+        );
     }
 
     // ————————————————————————————————————————————————————————————————————————

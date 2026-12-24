@@ -1,4 +1,7 @@
-use crate::types::{ApiCredential, ApiCredentialRotation, Dispute, Submission, Task};
+use crate::types::{
+    ApiCredential, ApiCredentialRotation, Dispute, DisputeEvidenceReference, Submission,
+    SubmissionAcknowledgement, Task,
+};
 use soroban_sdk::{Address, Env, Vec};
 
 /// Maximum number of items returned by a single paginated query.
@@ -164,6 +167,15 @@ const DISPUTE_RESOLUTION_PERIOD: &str = "DISP_PERIOD";
 // Default resolution period: 7 days in seconds
 pub const DEFAULT_RESOLUTION_PERIOD: u64 = 7 * 24 * 3600;
 
+// Per-task review period: how long the poster has to review a submission.
+const REVIEW_PERIOD: &str = "REV_PERIOD";
+/// Review period used when the task creator has not configured one: 7 days.
+pub const DEFAULT_REVIEW_PERIOD: u64 = 7 * 24 * 3600;
+/// Shortest review period a task creator may configure: 1 hour.
+pub const MIN_REVIEW_PERIOD: u64 = 3600;
+/// Longest review period a task creator may configure: 90 days.
+pub const MAX_REVIEW_PERIOD: u64 = 90 * 24 * 3600;
+
 // Task storage
 pub fn get_task(env: &Env, task_id: u64) -> Task {
     let key = (TASK_COUNTER, task_id);
@@ -194,6 +206,23 @@ pub fn set_submission(env: &Env, submission: &Submission) {
 pub fn submission_exists(env: &Env, submission_id: u64) -> bool {
     let key = (SUBMISSION_COUNTER, submission_id);
     env.storage().persistent().has(&key)
+}
+
+// Submission acknowledgement storage
+pub fn get_submission_acknowledgement(
+    env: &Env,
+    submission_id: u64,
+) -> Option<SubmissionAcknowledgement> {
+    let key = ("SUB_ACK", submission_id);
+    env.storage().persistent().get(&key)
+}
+
+pub fn set_submission_acknowledgement(
+    env: &Env,
+    acknowledgement: &SubmissionAcknowledgement,
+) {
+    let key = ("SUB_ACK", acknowledgement.submission_id);
+    env.storage().persistent().set(&key, acknowledgement);
 }
 
 // Task submissions mapping
@@ -237,6 +266,27 @@ pub fn set_dispute(env: &Env, dispute: &Dispute) {
 pub fn dispute_exists(env: &Env, dispute_id: u64) -> bool {
     let key = (DISPUTE_COUNTER, dispute_id);
     env.storage().persistent().has(&key)
+}
+
+pub fn get_dispute_evidence_references(
+    env: &Env,
+    dispute_id: u64,
+) -> Vec<DisputeEvidenceReference> {
+    let key = ("DISP_EVIDENCE", dispute_id);
+    env.storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(Vec::new(env))
+}
+
+pub fn add_dispute_evidence_reference(
+    env: &Env,
+    evidence_reference: &DisputeEvidenceReference,
+) {
+    let key = ("DISP_EVIDENCE", evidence_reference.dispute_id);
+    let mut references = get_dispute_evidence_references(env, evidence_reference.dispute_id);
+    references.push_back(evidence_reference.clone());
+    env.storage().persistent().set(&key, &references);
 }
 
 pub fn has_active_dispute(env: &Env, task_id: u64, submission_id: u64) -> bool {
@@ -330,6 +380,21 @@ pub fn set_resolution_period(env: &Env, period: u64) {
     env.storage()
         .instance()
         .set(&DISPUTE_RESOLUTION_PERIOD, &period);
+}
+
+/// Returns the review period (seconds) for a task, or the default if unset.
+pub fn get_review_period(env: &Env, task_id: u64) -> u64 {
+    let key = (REVIEW_PERIOD, task_id);
+    env.storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(DEFAULT_REVIEW_PERIOD)
+}
+
+/// Sets the review period for a task (validation is in the caller).
+pub fn set_review_period(env: &Env, task_id: u64, period: u64) {
+    let key = (REVIEW_PERIOD, task_id);
+    env.storage().persistent().set(&key, &period);
 }
 
 // Pending admin transfer
