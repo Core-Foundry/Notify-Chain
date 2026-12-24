@@ -29,6 +29,7 @@ export type Tab =
   | 'event-detail';
   | 'transaction-trace'
   | 'contract-detail'
+  | 'bookmarks';
   | 'summary';
 
   | 'event-detail'
@@ -46,6 +47,8 @@ export const NAV_ITEMS: NavItem[] = [
     group: 'Monitoring',
   },
   {
+    id: 'bookmarks',
+    label: 'Bookmarks',
     id: 'summary',
     label: 'Activity Summary',
     group: 'Monitoring',

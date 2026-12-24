@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { EventFiltersBar } from '../components/EventFiltersBar';
+import { SavedQueriesPanel } from '../components/SavedQueriesPanel';
 import { NotificationSearchBar } from '../components/NotificationSearchBar';
 import { WalletConnectButton } from '../components/WalletConnectButton';
 import { EventExplorerTable } from '../components/EventExplorerTable';
@@ -412,6 +413,18 @@ export function EventExplorerPage() {
               >
                 {contract.paused ? 'PAUSED' : 'ACTIVE'}
               </div>
+            ))}
+          </div>
+        </section>
+      )}
+      <NetworkHealthWidget healthUrl={NETWORK_HEALTH_URL} />
+      <IndexingHealthPanel healthUrl={INDEXING_HEALTH_URL} />
+      <NotificationHealthPanel healthUrl={NOTIFICATION_HEALTH_URL} />
+      <NotificationSummaryPanel apiUrl={NOTIFICATION_HEALTH_URL} />
+
+      <EventFiltersBar />
+      <SavedQueriesPanel />
+      <NotificationSearchBar />
               {contract.error && (
                 <div className="contract-status-card__error">Error: {contract.error}</div>
               )}

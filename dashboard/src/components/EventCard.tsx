@@ -8,6 +8,7 @@ import { formatNumber } from '../utils/formatNumber';
 import { useActiveTimeZone } from '../store/timezoneStore';
 import { useActiveLocale } from '../store/localeStore';
 import { CopyButton } from './CopyButton';
+import { BookmarkButton } from './BookmarkButton';
 
 export type EventCardVariant = 'compact' | 'expanded';
 
@@ -139,6 +140,7 @@ function CompactCard({ event, onClick }: { event: BlockchainEvent; onClick?: (e:
         <span className="event-card__ledger" data-raw={event.ledger}>
           Ledger {formatNumber(event.ledger, locale)}
         </span>
+        <BookmarkButton event={event} />
       </div>
       <div className="event-card__meta">
         <span className="event-card__address" title={event.contractAddress}>
@@ -200,6 +202,7 @@ function ExpandedCard({
       <div className="event-card__header">
         <h3 className="event-card__title">{displayName}</h3>
         <span className={`event-card__badge ${badgeClass}`}>{event.type}</span>
+        <BookmarkButton event={event} />
       </div>
 
       {!isKnown && (

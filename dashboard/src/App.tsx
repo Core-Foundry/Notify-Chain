@@ -17,6 +17,7 @@ import { NotificationDestinationsPage } from './pages/NotificationDestinationsPa
 import { ContractDetailPage } from './pages/ContractDetailPage';
 import { AuditHistoryPage } from './pages/AuditHistoryPage';
 import { TransactionTracePage } from './pages/TransactionTracePage';
+import { BookmarksPage } from './pages/BookmarksPage';
 
 import { ThemeToggle } from './components/ThemeToggle';
 import {
@@ -35,6 +36,7 @@ import { useIsMobileNav } from './hooks/useMediaQuery';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { KeyboardShortcutsHelp } from './components/KeyboardShortcutsHelp';
 import { SyncStatus } from './components/SyncStatus';
+import { NetworkContextIndicator } from './components/NetworkContextIndicator';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { DashboardLayout } from './layouts/DashboardLayout';
 import { EmptyState } from './components/EmptyState';
@@ -190,6 +192,7 @@ export function App() {
         onTabKeyDown={handleTabKeyDown}
         themeBar={
           <>
+            <NetworkContextIndicator />
             <SyncStatus />
             <TimezoneSelector />
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
@@ -232,6 +235,13 @@ function renderPanel(tab: Tab) {
       return (
         <ErrorBoundary section="Event Explorer">
           <EventExplorerPage />
+        </ErrorBoundary>
+      );
+
+    case 'bookmarks':
+      return (
+        <ErrorBoundary section="Bookmarks">
+          <BookmarksPage />
         </ErrorBoundary>
       );
 
