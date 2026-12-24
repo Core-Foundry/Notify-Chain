@@ -152,6 +152,12 @@ export class EventRegistry {
     return displayEvent;
   }
 
+  getEvents(limit?: number, offset: number = 0): DisplayEvent[] {
+    const events = Array.from(this.events.values());
+    const endIndex = Math.max(0, events.length - Math.max(0, offset));
+    const startIndex =
+      limit === undefined ? 0 : Math.max(0, endIndex - Math.max(0, limit));
+    return events.slice(startIndex, endIndex);
   getEvents(limit?: number, sortOptions: EventSortOptions = DEFAULT_EVENT_SORT): DisplayEvent[] {
     const events = sortEventRecords(Array.from(this.events.values()), sortOptions);
     if (limit === undefined || limit >= events.length) {

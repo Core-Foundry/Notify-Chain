@@ -120,6 +120,26 @@ describe('EventRegistry', () => {
     expect(mockedLogger.warn).toHaveBeenCalledTimes(2);
   });
 
+  it('returns the requested event page from newest to older offsets', () => {
+    const registry = new EventRegistry(10);
+
+    for (let i = 1; i <= 5; i++) {
+      registry.addFromInput({
+        eventId: `evt-${i}`,
+        contractAddress: 'CABC',
+        eventName: 'TaskCreated',
+        ledger: i,
+        type: 'contract',
+        topic: [],
+        value: xdr.ScVal.scvU32(i),
+      });
+    }
+
+    expect(registry.getEvents(2, 0).map((event) => event.eventId)).toEqual(['evt-4', 'evt-5']);
+    expect(registry.getEvents(2, 2).map((event) => event.eventId)).toEqual(['evt-2', 'evt-3']);
+    expect(registry.getEvents(2, 10)).toEqual([]);
+  });
+
   it('does not add the same event more than once during retention', () => {
     const registry = new EventRegistry(5);
     const input = {

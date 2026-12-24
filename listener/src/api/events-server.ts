@@ -926,6 +926,8 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
     if (req.method === 'GET' && url.pathname.startsWith('/api/events')) {
       const limitParam = url.searchParams.get('limit');
       const parsedLimit = limitParam ? parseInt(limitParam, 10) : undefined;
+      const offsetParam = url.searchParams.get('offset');
+      const parsedOffset = offsetParam ? parseInt(offsetParam, 10) : undefined;
       const sortByParam =
         url.searchParams.get('sortBy') ??
         url.searchParams.get('sort') ??
@@ -952,7 +954,15 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         return;
       }
       const paginationParams = normalizePaginationParams(
-        parsedLimit !== undefined && !Number.isNaN(parsedLimit) ? parsedLimit : undefined
+        parsedLimit !== undefined && !Number.isNaN(parsedLimit) ? parsedLimit : undefined,
+        parsedOffset !== undefined && !Number.isNaN(parsedOffset) ? parsedOffset : undefined,
+      );
+      const events = eventRegistry.getEvents(paginationParams.limit, paginationParams.offset);
+      const totalCount = eventRegistry.count();
+      const pagination = buildPaginationMetadata(
+        totalCount,
+        paginationParams.limit,
+        paginationParams.offset,
       );
       const events = eventRegistry.getEvents(paginationParams.limit, sortOptions);
 
@@ -960,6 +970,18 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         requestId,
         correlationId,
         limit: paginationParams.limit,
+        offset: paginationParams.offset,
+      });
+
+      sendOk(res, 200, {
+        count: totalCount,
+        events,
+        pagination: {
+          ...pagination,
+          page: Math.floor(paginationParams.offset / paginationParams.limit) + 1,
+          totalCount,
+          hasNext: paginationParams.offset + events.length < totalCount,
+        },
         sortBy: sortOptions.sortBy,
         sortOrder: sortOptions.sortOrder,
       });
