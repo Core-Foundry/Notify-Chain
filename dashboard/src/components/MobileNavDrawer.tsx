@@ -26,6 +26,11 @@ export type Tab =
   | 'destinations'
   | 'rpc-benchmark'
   | 'contract-detail'
+  | 'event-detail';
+  | 'transaction-trace'
+  | 'contract-detail'
+  | 'summary';
+
   | 'event-detail'
   | 'transaction-trace';
 export interface NavItem {
@@ -38,6 +43,11 @@ export const NAV_ITEMS: NavItem[] = [
   {
     id: 'explorer',
     label: 'Event Explorer',
+    group: 'Monitoring',
+  },
+  {
+    id: 'summary',
+    label: 'Activity Summary',
     group: 'Monitoring',
   },
   {

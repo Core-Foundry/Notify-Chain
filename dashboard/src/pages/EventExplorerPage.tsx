@@ -43,6 +43,7 @@ import {
 import { resolveIndexingHealthUrl } from '../services/indexingHealthApi';
 import { resolveNotificationHealthUrl } from '../services/notificationHealthApi';
 import { generateMockEvents } from '../utils/eventData';
+import { exportSelectedEvents, type EventExportFormat } from '../utils/eventExport';
 import { restoreWalletSession } from '../services/wallet';
 import type { BlockchainEvent } from '../types/event';
 import { useWalletAccountSync } from '../hooks/useWalletAccountSync';
@@ -568,6 +569,29 @@ export function EventExplorerPage() {
           </p>
         )}
       </div>
+
+      {currentPageEvents.length > 0 && (
+        <section className="event-export-bar" aria-label="Export selected events">
+          <div className="event-export-bar__left">
+            <label className="event-export-bar__select-all">
+              <input
+                type="checkbox"
+                checked={currentPageEvents.length > 0 && currentPageEvents.every((e) => selectedEventIds.has(e.eventId))}
+                onChange={(e) => handleToggleSelectAll(e.target.checked)}
+                aria-label="Select all events on page"
+              />
+              <span>Select page</span>
+            </label>
+            <span className="event-export-bar__count">{selectedEventIds.size} selected</span>
+            {exportNotice && <span className="event-export-bar__notice" role="status">{exportNotice}</span>}
+          </div>
+          <div className="event-export-bar__actions">
+            <button type="button" className="btn-secondary" onClick={() => handleExportSelected('json')} disabled={selectedEventIds.size === 0}>Export JSON</button>
+            <button type="button" className="btn-secondary" onClick={() => handleExportSelected('csv')} disabled={selectedEventIds.size === 0}>Export CSV</button>
+            <button type="button" className="btn-secondary" onClick={handleClearSelection} disabled={selectedEventIds.size === 0}>Clear</button>
+          </div>
+        </section>
+      )}
 
       {isInitialLoading && filteredEvents.length === 0 ? (
         <EventExplorerSkeleton rows={Math.min(limit, 8)} />

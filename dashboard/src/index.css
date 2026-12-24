@@ -10595,6 +10595,59 @@ textarea {
   color: #1a1a2e;
 }
 
+/* Event export selection (#1298) */
+.event-export-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border, #2a2f3a);
+  border-radius: 8px;
+  background: var(--surface, rgba(255,255,255,0.03));
+}
+.event-export-bar__left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.event-export-bar__actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.event-export-bar__select-all { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+.event-export-bar__count { font-size: 13px; opacity: 0.85; }
+.event-export-bar__notice { font-size: 13px; color: #f59e0b; }
+.event-select-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px 12px;
+  margin: 8px 0 10px;
+}
+.event-select-list__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.event-select-list__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event-select-list__meta { opacity: 0.65; font-family: monospace; }
+.btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.event-select-list__item--focused {
+  outline: 2px solid var(--accent, #6ea8fe);
+  outline-offset: 2px;
+  border-radius: 6px;
+  background: rgba(110, 168, 254, 0.1);
+}
+.event-explorer__keyboard-hint {
+  font-size: 12px;
+  opacity: 0.75;
+  margin: 0 0 8px;
+}
+.event-select-list__item--focused {
+  outline: 2px solid var(--accent, #6ea8fe);
+  outline-offset: 2px;
+  border-radius: 6px;
+  background: rgba(110, 168, 254, 0.1);
+}
+.event-explorer__keyboard-hint { font-size: 12px; opacity: 0.75; margin: 0 0 8px; }
+.event-select-list__item:focus-visible { outline: 2px solid var(--accent, #6ea8fe); outline-offset: 2px; }
 /* ==========================================================================
    Interface density (#1297)
    The root carries data-density="compact|comfortable|spacious". Text scales
