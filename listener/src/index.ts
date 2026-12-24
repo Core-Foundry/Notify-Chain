@@ -44,8 +44,13 @@ import {
   SqliteApiIdempotencyStore,
 } from './services/api-idempotency-service';
 import { DestinationService } from './services/destination-service';
+import { TenantUsageService } from './services/tenant-usage-service';
 import { SecurityAuditService } from './services/security-audit';
 import { ContractSubscriptionRegistry } from './services/contract-subscription-registry';
+import {
+  EventRecordRetrievalService,
+  NotificationArchiveEventReader,
+} from './services/event-record-retrieval';
 
 dotenv.config();
 
@@ -87,16 +92,25 @@ async function main() {
     initNotificationAnalyticsAggregator(config.analytics);
   }
 
+  // Event aggregation by contract method / category (#1318). Always on: it
+  // is a read over the in-process event registry with a configurable window.
+  const eventAggregationService = new EventAggregationService({
+    windowMs: config.eventAggregation?.windowMs,
+  });
+
   try {
     logger.info('Initializing database');
     const db = await initializeDatabase(config.databasePath);
 
-    deduplicationService = new EventDeduplicationService(db);
+    deduplicationService = new EventDeduplicationService(db, {
+      network: config.stellarNetwork,
+    });
     ledgerRangeBackfill = new LedgerRangeBackfillController({
       rpcUrl: config.stellarRpcUrl,
       contractConfigs: config.contractAddresses,
       backfillConfig: config.backfill ?? {},
       deduplicationService,
+      network: config.stellarNetwork,
       discordService: config.discord
         ? new DiscordNotificationService(config.discord)
         : null,
@@ -184,6 +198,16 @@ async function main() {
     archiveStore = new ArchiveStore(db);
     archiveService = new ArchiveService(db, archiveCfg);
     await archiveService.initialize();
+
+    // Unified event record retrieval: active side reads processed_events via
+    // EventDeduplicationService; archived side reads notification_archive via
+    // ArchiveStore (#1319).
+    const eventRecordRetrieval = new EventRecordRetrievalService({
+      activeReader: deduplicationService ?? undefined,
+      archivedReader: archiveStore
+        ? new NotificationArchiveEventReader(archiveStore)
+        : undefined,
+    });
     if (archiveCfg.enabled) {
       archiveService.start();
       logger.info('ArchiveService started');
@@ -207,6 +231,8 @@ async function main() {
       );
       notificationAPI.setScheduleAuditTrail(scheduleAudit);
       notificationAPI.setDestinationService(destinationService);
+      const tenantUsageService = new TenantUsageService(db);
+      notificationAPI.setTenantUsageService(tenantUsageService);
 
       const legacyTemplateRepo = new TemplateRepository(db);
       legacyTemplateService = new TemplateService(legacyTemplateRepo);
@@ -226,6 +252,7 @@ async function main() {
         undefined,
         deliveryReceiptRepository,
       );
+      (scheduler as any).setTenantUsageService?.(tenantUsageService);
       await scheduler.start();
       logger.info('Notification scheduler started successfully');
 
@@ -252,6 +279,11 @@ async function main() {
     corsOrigin: config.eventsApiCorsOrigin,
     stellarRpcUrl: config.stellarRpcUrl,
     stellarNetwork: config.stellarNetwork,
+    networkIdentifiers: process.env.STELLAR_NETWORK_IDENTIFIERS?.split(','),
+    maxEventBatchSize:
+      process.env.EVENTS_API_MAX_EVENT_BATCH_SIZE === undefined
+        ? undefined
+        : Number(process.env.EVENTS_API_MAX_EVENT_BATCH_SIZE),
     stellarNetworkPassphrase: config.stellarNetworkPassphrase,
     contractAddresses: config.contractAddresses,
     contractRegistry,
@@ -267,6 +299,8 @@ async function main() {
     archiveStore,
     archiveService,
     metricsStore,
+    eventAggregationService,
+    eventRecordRetrieval,
     healthMonitor,
     deliveryReceiptRepository,
     ledgerRangeBackfill,

@@ -42,6 +42,8 @@ export function parseEventIdFromDetailHash(hash: string): string | null {
 /** Builds the deep-linkable hash for a given event id (#1279). */
 export function buildEventDetailHash(eventId: string): string {
   return `${EVENT_DETAIL_HASH_PREFIX}?${EVENT_ID_PARAM}=${encodeURIComponent(eventId)}`;
+}
+
 /** Stable, credential-free link to one event. */
 export function buildEventShareUrl(
   eventId: string,

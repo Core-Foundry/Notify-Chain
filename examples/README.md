@@ -25,6 +25,7 @@ No `axios`, `node-fetch`, or `dotenv`.
 | `ts/lib/client.ts` | Typed mirror of the JS client (real request/response interfaces) |
 | `ts/01-…` … `ts/04-…` | TypeScript equivalents of the four JS examples |
 | `ts/tsconfig.json` | Node ESM (`NodeNext`) config used by the `typecheck` script |
+| `../event-decoding/` | Self-contained contract event decoding package — XDR topics/payloads decoded into typed application objects, with offline-reproducible jest tests (see its own README) |
 
 ---
 

@@ -42,6 +42,13 @@ import logger from '../utils/logger';
 // ---------------------------------------------------------------------------
 
 /**
+ * Schema identifier used for legacy events that do not carry an explicit
+ * schema identifier.  Consumers can rely on this constant to distinguish
+ * "legacy v1" events from events that explicitly declare a schema.
+ */
+export const LEGACY_EVENT_SCHEMA_ID = 'v1';
+
+/**
  * The input passed to every decoder: the source event name plus the already-
  * formatted topic array and value string (from `normalizeSorobanEvent`).
  */
@@ -58,6 +65,18 @@ export interface DecoderInput {
   txHash: string | null;
   /** Payload version tag from the event data, or `null` when absent. */
   payloadVersion: number | null;
+  /**
+   * Explicit schema identifier declared by the event, or `null` when the
+   * event did not carry one.  Use `resolvedSchemaId` when a concrete value
+   * is required.
+   */
+  schemaId: string | null;
+  /**
+   * Effective schema identifier used for decoding.  Falls back to
+   * `LEGACY_EVENT_SCHEMA_ID` (`'v1'`) when the event has no explicit
+   * schema identifier, preserving backward compatibility for legacy events.
+   */
+  resolvedSchemaId: string;
 }
 
 /**
@@ -73,6 +92,14 @@ export interface EventDecoder<T> {
    * (e.g. `"notification_scheduled"`).
    */
   readonly eventName: string;
+  /**
+   * Optional list of schema identifiers this decoder supports.  When omitted,
+   * the decoder is assumed to handle every schema version (including the
+   * legacy `'v1'` fallback).  When provided, the registry will only dispatch
+   * events whose resolved schema identifier is listed here; other versions
+   * fall back to a `RawUndecodedEvent` with `reason: 'unsupported_schema'`.
+   */
+  readonly supportedSchemaIds?: readonly string[];
   /**
    * Parse the input into a typed payload. Return `null` when the input
    * cannot be fully parsed (the registry treats `null` as a decode failure
@@ -97,6 +124,17 @@ export interface DecodedEvent<T = unknown> {
   ledger: number;
   /** Transaction hash. */
   txHash: string | null;
+  /**
+   * Explicit schema identifier declared by the event, or `null` when the
+   * event did not carry one (legacy event).
+   */
+  schemaId: string | null;
+  /**
+   * Effective schema identifier used to decode this event.  Always populated;
+   * legacy events without an explicit identifier resolve to
+   * `LEGACY_EVENT_SCHEMA_ID` (`'v1'`).
+   */
+  resolvedSchemaId: string;
   /** The typed, decoder-specific payload. */
   payload: T;
 }
@@ -128,8 +166,18 @@ export interface RawUndecodedEvent {
   rawTopic: string[];
   /** Verbatim formatted value string. */
   rawValue: string;
+  /**
+   * Explicit schema identifier declared by the event, or `null` when the
+   * event did not carry one.
+   */
+  schemaId: string | null;
+  /**
+   * Effective schema identifier for this event.  Legacy events without an
+   * explicit identifier resolve to `LEGACY_EVENT_SCHEMA_ID` (`'v1'`).
+   */
+  resolvedSchemaId: string;
   /** Reason the event was not decoded. */
-  reason: 'no_decoder' | 'decode_failed';
+  reason: 'no_decoder' | 'decode_failed' | 'unsupported_schema';
 }
 
 /** Discriminated union returned by `EventDecoderRegistry.decode`. */
@@ -226,6 +274,12 @@ export class EventDecoderRegistry {
       payloadVersion,
     } = normalizedEvent;
 
+    // Schema identification: prefer an explicit schema identifier on the
+    // event; fall back to the legacy `'v1'` identifier so existing consumers
+    // and decoders keep working unchanged.
+    const explicitSchemaId = extractSchemaId(normalizedEvent);
+    const resolvedSchemaId = explicitSchemaId ?? LEGACY_EVENT_SCHEMA_ID;
+
     const raw: Omit<RawUndecodedEvent, 'reason'> = {
       kind: 'raw',
       eventId,
@@ -235,6 +289,8 @@ export class EventDecoderRegistry {
       txHash,
       rawTopic: topic,
       rawValue: value,
+      schemaId: explicitSchemaId,
+      resolvedSchemaId,
     };
 
     if (!eventName || !this.decoders.has(eventName)) {
@@ -242,11 +298,30 @@ export class EventDecoderRegistry {
         eventId,
         contractAddress,
         eventName,
+        resolvedSchemaId,
       });
       return { ...raw, reason: 'no_decoder' } as RawUndecodedEvent;
     }
 
     const decoder = this.decoders.get(eventName)!;
+
+    // If the decoder declares the schema versions it supports, enforce them.
+    // Decoders that omit `supportedSchemaIds` are treated as version-agnostic
+    // for backward compatibility.
+    if (
+      decoder.supportedSchemaIds &&
+      !decoder.supportedSchemaIds.includes(resolvedSchemaId)
+    ) {
+      logger.warn('EventDecoderRegistry: unsupported schema version for event', {
+        eventId,
+        contractAddress,
+        eventName,
+        resolvedSchemaId,
+        supportedSchemaIds: decoder.supportedSchemaIds,
+      });
+      return { ...raw, reason: 'unsupported_schema' } as RawUndecodedEvent;
+    }
+
     const input: DecoderInput = {
       eventName,
       topic,
@@ -254,6 +329,8 @@ export class EventDecoderRegistry {
       ledger,
       txHash,
       payloadVersion,
+      schemaId: explicitSchemaId,
+      resolvedSchemaId,
     };
 
     try {
@@ -263,6 +340,7 @@ export class EventDecoderRegistry {
           eventId,
           contractAddress,
           eventName,
+          resolvedSchemaId,
         });
         return { ...raw, reason: 'decode_failed' } as RawUndecodedEvent;
       }
@@ -273,6 +351,8 @@ export class EventDecoderRegistry {
         eventName,
         ledger,
         txHash,
+        schemaId: explicitSchemaId,
+        resolvedSchemaId,
         payload: payload as T,
       };
     } catch (err) {
@@ -280,6 +360,7 @@ export class EventDecoderRegistry {
         eventId,
         contractAddress,
         eventName,
+        resolvedSchemaId,
         error: err instanceof Error ? err.message : String(err),
       });
       return { ...raw, reason: 'decode_failed' } as RawUndecodedEvent;
@@ -292,6 +373,33 @@ export class EventDecoderRegistry {
   clear(): void {
     this.decoders.clear();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Schema identification helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Extract an explicit schema identifier from a normalized event, if present.
+ *
+ * The normalization layer may surface the identifier under `schemaId` (or the
+ * legacy alias `schemaVersion`).  Values are normalised to a trimmed string;
+ * empty values are treated as absent.
+ */
+function extractSchemaId(normalizedEvent: NormalizedEvent): string | null {
+  const candidate = normalizedEvent as unknown as {
+    schemaId?: unknown;
+    schemaVersion?: unknown;
+  };
+  const rawValue = candidate.schemaId ?? candidate.schemaVersion;
+  if (typeof rawValue === 'string') {
+    const trimmed = rawValue.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
+    return `v${rawValue}`;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------

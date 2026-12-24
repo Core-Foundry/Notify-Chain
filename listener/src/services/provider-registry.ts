@@ -330,6 +330,15 @@ export class ProviderRegistry {
         requestId: payload.requestId,
         providerId,
         state: breaker.getState(),
+      });
+      return {
+        success: false,
+        degradedCapabilities: [],
+        errorMessage,
+        errorCode: 'PROVIDER_CIRCUIT_OPEN',
+      };
+    }
+
     // Enforce provider-specific payload limits before dispatch.
     const { payloadLimits } = this.capabilitiesOf(provider);
     const limitResult = validatePayloadLimits(payload.payload, payloadLimits);
@@ -346,7 +355,6 @@ export class ProviderRegistry {
         success: false,
         degradedCapabilities: [],
         errorMessage,
-        errorCode: 'PROVIDER_CIRCUIT_OPEN',
         errorCode: 'PAYLOAD_LIMIT_EXCEEDED',
       };
     }

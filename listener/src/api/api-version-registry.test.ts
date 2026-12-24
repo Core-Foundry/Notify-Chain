@@ -118,6 +118,15 @@ describe('findRouteEntry', () => {
     expect(entry?.method).toBe('GET');
   });
 
+  it('catalogues batch event retrieval as an active v1 route', () => {
+    expect(findRouteEntry('GET', '/api/events/batch')).toMatchObject({
+      method: 'GET',
+      path: '/api/events/batch',
+      version: 'v1',
+      status: 'active',
+    });
+  });
+
   it('finds a POST route', () => {
     const entry = findRouteEntry('POST', '/api/webhooks');
     expect(entry).toBeDefined();
