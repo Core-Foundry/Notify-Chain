@@ -78,6 +78,9 @@ export interface VersionedRoute {
 export const ROUTE_CATALOG: ReadonlyArray<VersionedRoute> = [
   // ── v1 active routes ──────────────────────────────────────────────────────
   { method: 'GET', path: '/api/events', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/events/batch', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/events/aggregations', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/events/records/:eventId', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/status', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/indexing/health', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/analytics', version: 'v1', status: 'active' },
@@ -89,6 +92,13 @@ export const ROUTE_CATALOG: ReadonlyArray<VersionedRoute> = [
   { method: 'GET', path: '/api/notifications/history', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/notifications/search', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/notifications/health', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/notifications/dead-letter', version: 'v1', status: 'active' },
+  {
+    method: 'POST',
+    path: '/api/notifications/dead-letter/:id/retry',
+    version: 'v1',
+    status: 'active',
+  },
   { method: 'POST', path: '/api/schedule', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/schedule/stats', version: 'v1', status: 'active' },
   { method: 'GET', path: '/api/schedule/execution-metrics', version: 'v1', status: 'active' },
@@ -122,6 +132,9 @@ export const ROUTE_CATALOG: ReadonlyArray<VersionedRoute> = [
   { method: 'PUT', path: '/api/destinations/:id', version: 'v1', status: 'active' },
   { method: 'DELETE', path: '/api/destinations/:id', version: 'v1', status: 'active' },
   { method: 'POST', path: '/api/destinations/:id/test', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/contracts', version: 'v1', status: 'active' },
+  { method: 'POST', path: '/api/contracts', version: 'v1', status: 'active' },
+  { method: 'GET', path: '/api/contracts/:address', version: 'v1', status: 'active' },
 
   // ── Example deprecated route (template for future use) ───────────────────
   // When a v2 breaking change is ready, add an entry like this:

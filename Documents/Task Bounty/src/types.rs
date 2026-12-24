@@ -32,6 +32,32 @@ pub enum DisputeStatus {
     Escalated, // Resolution deadline passed without resolution
 }
 
+/// Supported classifications for a dispute resolution.
+///
+/// These classifications describe which party the decision favors; they do
+/// not themselves release payment or change submission status.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DisputeOutcome {
+    ContributorPrevails,
+    TaskPosterPrevails,
+    NoChange,
+}
+
+/// Structured reference to evidence associated with a dispute.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputeEvidenceReference {
+    /// Dispute associated with this reference.
+    pub dispute_id: u64,
+    /// Participant who registered the reference.
+    pub submitted_by: Address,
+    /// External URI or content address for the evidence.
+    pub reference: String,
+    /// Ledger timestamp when the reference was registered.
+    pub submitted_at: u64,
+}
+
 /// Task structure
 ///
 /// # Field ordering (storage optimization)
@@ -66,6 +92,67 @@ pub struct Task {
     /// Current lifecycle state of the task.
     pub status: TaskStatus,
     pub created_at: u64, // Unix timestamp
+    /// Human-readable reference derived deterministically from `id`.
+    pub reference: String,
+}
+
+/// Configurable participation eligibility criteria for a task.
+///
+/// # Field ordering
+///
+/// Foreign key → numeric thresholds (fixed width) → flags.
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct TaskEligibility {
+    /// ID of the task these criteria apply to.
+    pub task_id: u64,
+    /// Minimum contributor reputation required (0 = no requirement).
+    pub min_reputation: u32,
+    /// Maximum number of concurrent active tasks a contributor may hold
+    /// (0 = unlimited).
+    pub max_concurrent_tasks: u32,
+    /// Whether the contributor must be on the task's allowlist.
+    pub require_allowlist: bool,
+    /// Whether the contributor must hold a valid credential.
+    pub require_credential: bool,
+}
+
+impl TaskEligibility {
+    /// Default (empty) eligibility criteria: no restrictions.
+    pub fn default_for(task_id: u64) -> Self {
+        Self {
+            task_id,
+            min_reputation: 0,
+            max_concurrent_tasks: 0,
+            require_allowlist: false,
+            require_credential: false,
+        }
+    }
+}
+
+/// Acknowledgement by a contributor that a task has been cancelled.
+///
+/// # Field ordering
+///
+/// Foreign keys → ownership → timestamp.
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct CancellationAcknowledgement {
+    /// ID of the cancelled task.
+    pub task_id: u64,
+    /// Address of the contributor acknowledging the cancellation.
+    pub contributor: Address,
+    /// Unix timestamp (seconds) at which the acknowledgement was recorded.
+    pub acknowledged_at: u64,
+}
+
+/// Subscription lifecycle state.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SubscriptionState {
+    Active,      // Subscription is active and valid
+    GracePeriod, // Subscription lapsed but still within grace period
+    Expired,     // Subscription has fully expired
 }
 
 /// Submission structure
@@ -86,6 +173,24 @@ pub struct Submission {
     pub description: String,
     pub submitted_at: u64,   // Unix timestamp
     pub status: SubmissionStatus,
+}
+
+/// Record confirming that the task poster received a submission for review.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubmissionAcknowledgement {
+    pub task_id: u64,
+    pub submission_id: u64,
+    pub acknowledged_by: Address,
+    pub acknowledged_at: u64,
+/// Reward share for one recipient when approving a submission.
+///
+/// `percentage_bps` uses basis points: 10_000 represents 100%.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RewardAllocation {
+    pub recipient: Address,
+    pub percentage_bps: u32,
 }
 
 /// Dispute structure
@@ -192,5 +297,27 @@ pub enum Error {
     InvalidResolutionPeriod = 24,
     NoPendingTransfer = 25,
     TransferAlreadyPending = 26,
+    SubmissionAlreadyAcknowledged = 27,
+    InvalidDisputeStatus = 28,
+    InvalidEvidenceReference = 29,
+    /// Reviewer list empty, too long or duplicated, or threshold outside 1..=reviewers (#1233).
+    InvalidReviewerConfig = 27,
+    /// Caller is not in the task's reviewer set (#1233).
+    NotReviewer = 28,
+    /// This reviewer already recorded a decision on the submission (#1233).
+    AlreadyReviewed = 29,
+    /// The task requires reviewer approval; the poster cannot approve alone (#1233).
+    ReviewRequired = 30,
+    /// Review period outside [MIN_REVIEW_PERIOD, MAX_REVIEW_PERIOD].
+    InvalidReviewPeriod = 27,
 
+    TaskNotCancelled = 27,
+    NotEligible = 28,
+    EligibilityNotMet = 29,
+    DuplicateReference = 30,
+    ReferenceNotFound = 31,
+    InvalidGracePeriod = 32,
+    SubscriptionNotFound = 33,
+    SubscriptionExpired = 34,
+    InvalidSubscriptionState = 35,
 }

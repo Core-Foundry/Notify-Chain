@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { EventFiltersBar } from '../components/EventFiltersBar';
+import { SavedQueriesPanel } from '../components/SavedQueriesPanel';
 import { NotificationSearchBar } from '../components/NotificationSearchBar';
 import { WalletConnectButton } from '../components/WalletConnectButton';
 import { EventExplorerTable } from '../components/EventExplorerTable';
@@ -11,11 +13,23 @@ import { NetworkHealthWidget } from '../components/NetworkHealthWidget';
 import { resolveNetworkHealthUrl } from '../utils/networkHealth';
 import { NotificationHealthPanel } from '../components/NotificationHealthPanel';
 import { NotificationSummaryPanel } from '../components/NotificationSummaryPanel';
-import { EmptyState } from '../components/EmptyState';
 import { EventActivityChart } from '../components/EventActivityChart';
+import { DeliveryHeatmap } from '../components/DeliveryHeatmap';
+import { EmptyState } from '../components/EmptyState';
+import { WidgetLayoutPanel } from '../components/WidgetLayoutPanel';
+import {
+  loadDashboardWidgetLayout,
+  visibleDashboardWidgets,
+  type DashboardWidgetId,
+  type DashboardWidgetLayout,
+} from '../utils/dashboardWidgetLayout';
 import { DashboardActivityTimeline } from '../components/DashboardActivityTimeline';
 import { DashboardViewPreferences } from '../components/DashboardViewPreferences';
 import { RefreshPreferences } from '../components/RefreshPreferences';
+import { WatchlistPanel } from '../components/WatchlistPanel';
+import { EventCalendarHeatmap } from '../components/EventCalendarHeatmap';
+import { TransactionHashSearch } from '../components/TransactionHashSearch';
+import { EventPairComparison } from '../components/EventPairComparison';
 import {
   useEventFilters,
   useEventLoadingState,
@@ -43,6 +57,14 @@ import {
   type DashboardPreferences,
   type RefreshIntervalMs,
 } from '../utils/dashboardPreferences';
+import { resolveIndexingHealthUrl } from '../services/indexingHealthApi';
+import { resolveNotificationHealthUrl } from '../services/notificationHealthApi';
+import { generateMockEvents } from '../utils/eventData';
+import { exportSelectedEvents, type EventExportFormat } from '../utils/eventExport';
+import { restoreWalletSession } from '../services/wallet';
+import type { BlockchainEvent } from '../types/event';
+import { useWalletAccountSync } from '../hooks/useWalletAccountSync';
+import { buildEventDetailHash, EVENT_ID_PARAM, resolveEventRoute } from '../utils/eventUrlState';
 
 const DEFAULT_EVENT_COUNT = 5000;
 const DEFAULT_LIMIT = 12;
@@ -95,10 +117,11 @@ export function EventExplorerPage() {
   );
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  // Operator-customizable widget order/visibility (#1280).
+  const [widgetLayout, setWidgetLayout] =
+    useState<DashboardWidgetLayout>(loadDashboardWidgetLayout);
   // Event id from a shared link that does not match any loaded event (#1153).
   const [missingEventId, setMissingEventId] = useState<string | null>(null);
-  const [dashboardPreferences, setDashboardPreferences] =
-    useState<DashboardPreferences>(loadDashboardPreferences);
 
   // Stable ref so the polling effect can read the latest interval without
   // needing to be torn down and re-created every time the user changes it.
@@ -116,9 +139,10 @@ export function EventExplorerPage() {
   const setContractFilter = useEventStore((state) => state.setContractFilter);
   const setEventTypeFilter = useEventStore((state) => state.setEventTypeFilter);
   const setStatusFilter = useEventStore((state) => state.setStatusFilter);
+  const setTxHashFilter = useEventStore((state) => state.setTxHashFilter);
   const setDateFrom = useEventStore((state) => state.setDateFrom);
   const setDateTo = useEventStore((state) => state.setDateTo);
-  const setSortBy = useEventStore((state) => state.setSortBy);
+  const setCategoryFilter = useEventStore((state) => state.setCategoryFilter);
   // Re-fetch whenever lastFetchedAt is reset to 0 (via invalidateEvents()) so
   // that a successful blockchain status-change transaction is reflected on the
   // next render cycle without requiring a full hard refresh.
@@ -229,8 +253,9 @@ export function EventExplorerPage() {
     return () => {
       cancelled = true;
       if (timeoutId !== null) clearTimeout(timeoutId);
+      clearInterval(intervalId);
     };
-  }, [setEvents, setError, markSyncSuccess, markSyncFailure]);
+  }, [lastFetchedAt, markSyncFailure, markSyncSuccess, setError, setEvents, setLoading]);
 
   // Clear stale events and re-fetch whenever the connected wallet address
   // changes (switch or disconnect). This is the fix for issue #175.
@@ -273,9 +298,11 @@ export function EventExplorerPage() {
     filters.search,
     filters.contractAddress,
     filters.eventType,
+    filters.category,
     filters.status,
     filters.dateFrom,
     filters.dateTo,
+    filters.txHash,
   ]);
 
   useEffect(() => {
@@ -348,13 +375,24 @@ export function EventExplorerPage() {
 
   const handleClearFilters = useCallback(() => {
     setSearch('');
-    setContractFilter('');
-    setEventTypeFilter('');
+    setContractFilter('all');
+    setEventTypeFilter('all');
+    setCategoryFilter('all');
     setStatusFilter('all');
+    setTxHashFilter('');
     setDateFrom('');
     setDateTo('');
     setPage(1);
-  }, [setSearch, setContractFilter, setEventTypeFilter, setStatusFilter, setDateFrom, setDateTo]);
+  }, [
+    setCategoryFilter,
+    setContractFilter,
+    setDateFrom,
+    setDateTo,
+    setEventTypeFilter,
+    setSearch,
+    setStatusFilter,
+    setTxHashFilter,
+  ]);
 
   const handleRetry = useCallback(async () => {
     setIsRefreshing(true);
@@ -384,6 +422,10 @@ export function EventExplorerPage() {
     window.location.hash = `contract-detail?address=${contractAddress}`;
   }, []);
 
+  const handleOpenEventDetail = useCallback((event: BlockchainEvent) => {
+    window.location.hash = buildEventDetailHash(event.eventId);
+  }, []);
+
   const handleDismissMissingEvent = useCallback(() => {
     setMissingEventId(null);
     replaceSelectedEventInUrl(null);
@@ -394,35 +436,22 @@ export function EventExplorerPage() {
     replaceSelectedEventInUrl(null);
   }, []);
 
-  return (
-    <main className="event-explorer-page">
-      <header className="event-explorer__header">
-        <div>
-          <p className="event-explorer__eyebrow">Event Explorer</p>
-          <h1>Smart Contract Event Log</h1>
-          <p className="event-explorer__lead">
-            Browse Soroban contract events across registered contracts with filters, pagination, and
-            copy-to-clipboard contract metadata.
-          </p>
-        </div>
-        <WalletConnectButton />
-      </header>
+  const renderContractStatusWidget = useCallback(() => {
+    if (contractStatuses.length === 0) {
+      return null;
+    }
 
-      {contractStatuses.length > 0 && (
-        <section className="contract-statuses">
-          <h2 className="contract-statuses__title">Contract Status</h2>
-          <div className="contract-statuses__list">
-            {contractStatuses.map((contract) => (
-              <div key={contract.address} className="contract-status-card">
-                <div className="contract-status-card__address">{contract.address}</div>
-                <div
-                  className={`contract-status-card__badge ${contract.paused ? 'contract-status-card__badge--paused' : 'contract-status-card__badge--active'}`}
-                >
-                  {contract.paused ? 'PAUSED' : 'ACTIVE'}
-                </div>
-                {contract.error && (
-                  <div className="contract-status-card__error">Error: {contract.error}</div>
-                )}
+    return (
+      <section className="contract-statuses">
+        <h2 className="contract-statuses__title">Contract Status</h2>
+        <div className="contract-statuses__list">
+          {contractStatuses.map((contract) => (
+            <div key={contract.address} className="contract-status-card">
+              <div className="contract-status-card__address">{contract.address}</div>
+              <div
+                className={`contract-status-card__badge ${contract.paused ? 'contract-status-card__badge--paused' : 'contract-status-card__badge--active'}`}
+              >
+                {contract.paused ? 'PAUSED' : 'ACTIVE'}
               </div>
             ))}
           </div>
@@ -434,8 +463,20 @@ export function EventExplorerPage() {
       <NotificationSummaryPanel apiUrl={NOTIFICATION_HEALTH_URL} />
 
       <EventFiltersBar />
+      <SavedQueriesPanel />
       <NotificationSearchBar />
+              {contract.error && (
+                <div className="contract-status-card__error">Error: {contract.error}</div>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }, [contractStatuses]);
 
+  const renderEventActivityWidget = useCallback(
+    () => (
       <section className="event-activity" aria-labelledby="event-activity-heading">
         <div className="event-activity__header">
           <h2 id="event-activity-heading">Event Activity</h2>
@@ -462,6 +503,9 @@ export function EventExplorerPage() {
           rangeLabel={ACTIVITY_RANGE_LABELS[activityRange]}
         />
       </section>
+    ),
+    [activityRange, eventActivity.buckets, isInitialLoading],
+  );
 
       <DashboardViewPreferences
         preferences={dashboardPreferences}
@@ -495,6 +539,50 @@ export function EventExplorerPage() {
         }}
         onManualRefresh={() => void handleRetry()}
       />
+  // Widget rendering follows the operator's saved order/visibility (#1280).
+  const widgetRenderers: Record<DashboardWidgetId, () => ReactNode> = useMemo(
+    () => ({
+      'contract-status': renderContractStatusWidget,
+      'indexing-health': () => <IndexingHealthPanel healthUrl={INDEXING_HEALTH_URL} />,
+      'notification-health': () => <NotificationHealthPanel healthUrl={NOTIFICATION_HEALTH_URL} />,
+      'notification-summary': () => <NotificationSummaryPanel apiUrl={NOTIFICATION_HEALTH_URL} />,
+      'event-activity': renderEventActivityWidget,
+      'delivery-heatmap': () => <DeliveryHeatmap events={events} />,
+    }),
+    [events, renderContractStatusWidget, renderEventActivityWidget],
+  );
+
+  const visibleWidgets = visibleDashboardWidgets(widgetLayout);
+
+  return (
+    <main className="event-explorer-page">
+      <header className="event-explorer__header">
+        <div>
+          <p className="event-explorer__eyebrow">Event Explorer</p>
+          <h1>Smart Contract Event Log</h1>
+          <p className="event-explorer__lead">
+            Browse Soroban contract events across registered contracts with filters, pagination, and
+            copy-to-clipboard contract metadata.
+          </p>
+        </div>
+        <WalletConnectButton />
+      </header>
+
+      <NetworkHealthWidget healthUrl={NETWORK_HEALTH_URL} />
+
+      <WidgetLayoutPanel layout={widgetLayout} onChange={setWidgetLayout} />
+
+      {visibleWidgets.map((widget) => {
+        const node = widgetRenderers[widget]?.();
+        return node ? (
+          <div key={widget} data-widget={widget}>
+            {node}
+          </div>
+        ) : null;
+      })}
+
+      <EventFiltersBar />
+      <NotificationSearchBar />
 
       <DashboardActivityTimeline
         events={events}
@@ -503,6 +591,14 @@ export function EventExplorerPage() {
         onRetry={() => void handleRetry()}
         onSelectEvent={handleSelectEvent}
       />
+
+      {/* Investigation tools (#1284, #1285, #1287, #1289). */}
+      <div className="event-explorer__tools">
+        <WatchlistPanel events={events} />
+        <TransactionHashSearch events={events} />
+      </div>
+      <EventCalendarHeatmap events={events} />
+      <EventPairComparison events={events} />
 
       {error && (
         <section className="event-explorer__error-banner" role="alert">
@@ -559,6 +655,29 @@ export function EventExplorerPage() {
         )}
       </div>
 
+      {currentPageEvents.length > 0 && (
+        <section className="event-export-bar" aria-label="Export selected events">
+          <div className="event-export-bar__left">
+            <label className="event-export-bar__select-all">
+              <input
+                type="checkbox"
+                checked={currentPageEvents.length > 0 && currentPageEvents.every((e) => selectedEventIds.has(e.eventId))}
+                onChange={(e) => handleToggleSelectAll(e.target.checked)}
+                aria-label="Select all events on page"
+              />
+              <span>Select page</span>
+            </label>
+            <span className="event-export-bar__count">{selectedEventIds.size} selected</span>
+            {exportNotice && <span className="event-export-bar__notice" role="status">{exportNotice}</span>}
+          </div>
+          <div className="event-export-bar__actions">
+            <button type="button" className="btn-secondary" onClick={() => handleExportSelected('json')} disabled={selectedEventIds.size === 0}>Export JSON</button>
+            <button type="button" className="btn-secondary" onClick={() => handleExportSelected('csv')} disabled={selectedEventIds.size === 0}>Export CSV</button>
+            <button type="button" className="btn-secondary" onClick={handleClearSelection} disabled={selectedEventIds.size === 0}>Clear</button>
+          </div>
+        </section>
+      )}
+
       {isInitialLoading && filteredEvents.length === 0 ? (
         <EventExplorerSkeleton rows={Math.min(limit, 8)} />
       ) : currentPageEvents.length > 0 ? (
@@ -567,8 +686,7 @@ export function EventExplorerPage() {
           onSelectEvent={handleSelectEvent}
           contractStatuses={contractStatuses}
           onContractClick={handleContractClick}
-          density={dashboardPreferences.density}
-          visibleColumns={dashboardPreferences.visibleColumns}
+          onOpenDetail={handleOpenEventDetail}
         />
       ) : (
         <EmptyState

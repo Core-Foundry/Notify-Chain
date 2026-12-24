@@ -2,6 +2,42 @@ import type { BlockchainEvent } from '../types/event';
 import { NOTIFICATION_STATUS_EVENTS } from '../types/event';
 
 /**
+ * Schema identification fields exposed on every contract event (#1349).
+ *
+ * - `schemaId`: stable identifier of the event structure, e.g. `contract-event`.
+ * - `schemaVersion`: semantic version of that structure, e.g. `1.0.0`.
+ *
+ * Legacy listener payloads that predate #1349 omit these fields; they are
+ * normalized to the values below so dashboard consumers can always rely on
+ * them being present. See `docs/dashboard-listener-data-contract.md` (#1354)
+ * for the full field-by-field contract.
+ */
+export const EVENT_SCHEMA_ID = 'contract-event';
+export const EVENT_SCHEMA_VERSION = '1.0.0';
+
+export interface EventSchemaFields {
+  schemaId: string;
+  schemaVersion: string;
+}
+
+/**
+ * Normalizes the schema identification fields on an incoming event.
+ *
+ * Versioned payloads keep whatever the listener reported (so schema changes
+ * can be distinguished); legacy payloads without the fields fall back to the
+ * current schema identifier/version.
+ */
+export function normalizeEventSchema<T extends Partial<EventSchemaFields>>(event: T): T & EventSchemaFields {
+  const schemaId = typeof event.schemaId === 'string' && event.schemaId.length > 0
+    ? event.schemaId
+    : EVENT_SCHEMA_ID;
+  const schemaVersion = typeof event.schemaVersion === 'string' && event.schemaVersion.length > 0
+    ? event.schemaVersion
+    : EVENT_SCHEMA_VERSION;
+  return { ...event, schemaId, schemaVersion };
+}
+
+/**
  * Resolves the `notificationStatus` field on each incoming event by inspecting
  * its `eventName` against the known status-transition event names.
  *
@@ -17,6 +53,15 @@ export function hydrateNotificationStatus(events: BlockchainEvent[]): Blockchain
     if (!status) return event;
     return { ...event, notificationStatus: status };
   });
+}
+
+/**
+ * Normalizes a raw event payload from the listener API: preserves the schema
+ * identification fields (falling back to the current schema for legacy
+ * payloads) and hydrates `notificationStatus`.
+ */
+export function normalizeEvent(raw: BlockchainEvent): BlockchainEvent {
+  return hydrateNotificationStatus([normalizeEventSchema(raw)])[0];
 }
 
 export interface ContractStatus {
@@ -83,7 +128,7 @@ export function isListenerApiTimeoutError(error: unknown): boolean {
 async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit = {},
-  timeoutMs = LISTENER_API_TIMEOUT_MS
+  timeoutMs = LISTENER_API_TIMEOUT_MS,
 ): Promise<Response> {
   const controller = new AbortController();
   const signal = init.signal;
@@ -124,9 +169,21 @@ export async function fetchEvents(apiUrl: string): Promise<BlockchainEvent[]> {
     throw new Error(`Failed to fetch events: ${response.status}`);
   }
 
-  const payload = (await response.json()) as { events?: BlockchainEvent[] };
+  const payload = (await response.json()) as {
+    events?: BlockchainEvent[];
+    schemaId?: string;
+    schemaVersion?: string;
+  };
   const raw = payload.events ?? [];
-  return hydrateNotificationStatus(raw);
+  // Payload-level schema identifiers (when present) act as defaults for
+  // events that do not carry their own, keeping legacy and versioned
+  // payloads compatible.
+  const withDefaults = raw.map((event) => ({
+    ...event,
+    schemaId: event.schemaId ?? payload.schemaId,
+    schemaVersion: event.schemaVersion ?? payload.schemaVersion,
+  }));
+  return hydrateNotificationStatus(withDefaults.map(normalizeEventSchema));
 }
 
 /**
@@ -136,11 +193,7 @@ export async function fetchEvents(apiUrl: string): Promise<BlockchainEvent[]> {
  * notification-provider failures and verify recovery behavior without
  * relying on real network or timing conditions.
  */
-export type FailureComponent =
-  | 'rpc'
-  | 'database'
-  | 'scheduler'
-  | 'notification-provider';
+export type FailureComponent = 'rpc' | 'database' | 'scheduler' | 'notification-provider';
 
 export interface InjectedFailure {
   component: FailureComponent;
@@ -155,11 +208,7 @@ const injectedFailures = new Map<FailureComponent, InjectedFailure>();
  * Register a controlled failure for a component. Deterministic: the failure
  * is consumed a fixed number of times before recovery is observed.
  */
-export function injectFailure(
-  component: FailureComponent,
-  times = 1,
-  message?: string
-): void {
+export function injectFailure(component: FailureComponent, times = 1, message?: string): void {
   injectedFailures.set(component, { component, remaining: times, message });
 }
 
@@ -183,9 +232,7 @@ function consumeFailure(component: FailureComponent): Error | null {
   if (!failure || failure.remaining <= 0) return null;
   failure.remaining -= 1;
   if (failure.remaining <= 0) injectedFailures.delete(component);
-  return new Error(
-    failure.message ?? `Injected ${component} failure`
-  );
+  return new Error(failure.message ?? `Injected ${component} failure`);
 }
 
 /**
@@ -194,7 +241,7 @@ function consumeFailure(component: FailureComponent): Error | null {
  */
 export async function withFailureInjection<T>(
   component: FailureComponent,
-  operation: () => Promise<T>
+  operation: () => Promise<T>,
 ): Promise<T> {
   const error = consumeFailure(component);
   if (error) throw error;
@@ -229,7 +276,7 @@ export async function searchNotifications(
   if (params.sortBy) url.searchParams.set('sortBy', params.sortBy);
 
   return withFailureInjection('database', async () => {
-    const response = await fetch(url.toString());
+    const response = await fetchWithTimeout(url.toString());
     if (!response.ok) {
       throw new Error(`Search failed: ${response.status}`);
     }

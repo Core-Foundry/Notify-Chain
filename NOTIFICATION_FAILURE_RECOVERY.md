@@ -16,14 +16,18 @@ A complete guide to how NotifyChain detects, retries, and monitors failed notifi
 
 ## Overview
 
-The NotifyChain listener service continuously polls the Stellar/Soroban RPC for contract events. Two distinct failure scenarios each have their own recovery behaviour:
+The NotifyChain listener service continuously polls the Stellar/Soroban RPC for contract events.
+Three distinct failure scenarios each have their own recovery behaviour:
 
 | Failure Type | Effect on Event Processing | Recovery Strategy |
 |---|---|---|
-| RPC polling error (all contracts fail) | Events cannot be fetched | Exponential-backoff reconnection up to `MAX_RECONNECT_ATTEMPTS` |
-| Discord webhook error | Notification not sent | Event is still stored; failure is logged |
+| RPC polling error (all contracts fail) | Events cannot be fetched | Linear-delay reconnection up to `MAX_RECONNECT_ATTEMPTS` |
+| Discord webhook error | Notification not sent | Event is stored; a failed send is queued for in-memory retry |
+| Scheduled notification delivery error | A scheduled delivery remains pending | Database-backed retry scheduler applies policy and backoff |
 
-The two paths are intentionally independent: a broken Discord webhook never prevents events from being indexed, and an RPC failure triggers a full reconnection cycle before any notification is attempted.
+These paths are intentionally independent: a broken Discord webhook never prevents
+events from being indexed, and an RPC failure triggers a full reconnection cycle
+before any notification is attempted.
 
 ---
 
@@ -45,21 +49,43 @@ This exception propagates to `poll()`, which then invokes `handleReconnection()`
 
 ### 2. Discord Notification Failure
 
-Occurs when `DiscordNotificationService.sendEventNotification()` receives a non-`2xx` HTTP response or throws a network error.
+Occurs when `DiscordNotificationService.sendEventNotification()` receives a non-`2xx`
+HTTP response or throws a network error.
 
 **Detection** — `sendWebhook()` inspects `response.ok`. On failure it logs the HTTP status and response body, then returns `false`.
 
-`processEvent()` in the subscriber checks this return value:
+`processEvent()` in the subscriber checks this return value. A `false` result is
+handed to `NotificationRetryQueue`, while the event remains stored in
+`eventRegistry`:
+
+The subscriber logs the failure and passes the event to the retry queue:
 
 ```typescript
-if (!success) {
-  logger.warn('Failed to send Discord notification, event will still be processed', {
+if (!success && this.retryQueue) {
+  logger.warn('Discord notification failed, adding to retry queue', {
     eventId: event.id,
   });
+  this.retryQueue.enqueue(event, contractConfig, requestId);
 }
 ```
 
-The event is already stored in `eventRegistry` before the notification is attempted, so **no event data is lost** when a webhook fails.
+The event is already stored in `eventRegistry` before the notification is attempted,
+so **no event data is lost** when a webhook fails. The retry queue is in-memory and
+is not durable across listener restarts.
+
+### 3. Scheduled Notification Delivery Failure
+
+Scheduled notifications use the database-backed `RetryScheduler`. Its due-retry
+query claims pending rows with a distributed lock, attempts delivery, and then:
+
+- marks the row completed after a successful delivery;
+- writes the next retry timestamp and returns it to `PENDING` when the failure is
+  retryable and attempts remain; or
+- marks the row failed when the attempt budget is exhausted or the failure is
+  classified as permanent.
+
+The scheduler records each attempt in `notification_execution_log` and persists
+delivery receipts where the receipt repository is configured.
 
 ---
 
@@ -107,7 +133,35 @@ After a **successful** poll, `reconnectAttempts` resets to `0` so the backoff co
 
 ### Discord Retry
 
-There is currently no automatic Discord retry. Each notification attempt is fire-and-forget within a single poll cycle. The failure is logged and the listener moves on to the next event. Restarting the listener service is the recovery path if persistent webhook failures need to be re-sent (see [Troubleshooting](#troubleshooting)).
+`DiscordNotificationService.sendEventNotification()` first performs its own
+in-process retry loop with exponential backoff. If the loop exhausts its attempt
+budget, `EventSubscriber.processEvent()` adds the event to
+`NotificationRetryQueue`. The queue:
+
+1. deduplicates entries by contract address, event ID, event name, and transaction hash;
+2. computes an initial exponential-backoff delay;
+3. processes due entries at `RETRY_QUEUE_PROCESS_INTERVAL_MS`;
+4. evaluates the failure against `RetryPolicy`; and
+5. removes the entry after success, permanent failure, or attempt exhaustion.
+
+The queue is process-local. A listener restart clears queued retry items, so
+restart recovery does not automatically replay a failed Discord event.
+
+### Scheduled Notification Retry
+
+`RetryScheduler` polls persisted due retries at
+`RETRY_SCHEDULER_POLL_INTERVAL_MS`. It claims a bounded batch, prevents concurrent
+workers from processing the same row, and applies the shared `RetryPolicy`.
+
+The policy uses `RETRY_BASE_DELAY_MS`, `RETRY_MULTIPLIER`,
+`RETRY_MAX_DELAY_MS`, and `RETRY_JITTER` for exponential backoff. By default,
+network errors, timeouts, rate limits, server errors, and unknown failures are
+retryable. Authentication, not-found, client, and configuration errors are
+permanent and fail immediately.
+
+`RETRY_POLICY_MAX_ATTEMPTS` is an optional process-wide attempt ceiling. Setting
+it to `1` disables retries. If unset, each notification's own `max_retries`
+budget remains authoritative.
 
 ---
 
@@ -116,42 +170,28 @@ There is currently no automatic Discord retry. Each notification attempt is fire
 The diagram below shows where failures can occur and how they propagate.
 
 ```
-                        ┌─────────────────────┐
-                        │   Stellar RPC Node  │
-                        └──────────┬──────────┘
-                                   │
-                          getEvents() request
-                                   │
-                        ┌──────────▼──────────┐
-                        │  EventSubscriber    │
-                        │  ─────────────────  │
-                        │  poll()             │◄── POLL_INTERVAL_MS
-                        │    checkForEvents() │
-                        │    ├ [RPC error] ──►│── handleReconnection()
-                        │    │                │      │
-                        │    │                │      ├─ within MAX_RECONNECT_ATTEMPTS → retry
-                        │    │                │      └─ exceeded → stop()
-                        │    └ [success]      │
-                        │        processEvent()
-                        └──────────┬──────────┘
-                                   │
-                    ┌──────────────┼──────────────┐
-                    │                             │
-                    ▼                             ▼
-          ┌─────────────────┐          ┌─────────────────────┐
-          │  eventRegistry  │          │DiscordNotification  │
-          │  (in-memory)    │          │Service              │
-          │                 │          │  sendWebhook()      │
-          │  Always updated │          │  ├ [HTTP !ok] ──► log warning
-          │  before Discord │          │  └ [ok] ──► success │
-          │  is called      │          └─────────────────────┘
-          └─────────────────┘                    │
-                    │                            │
-                    ▼                            ▼
-          ┌─────────────────┐          ┌─────────────────────┐
-          │  Events API     │          │   Discord Channel   │
-          │  (port 8787)    │          └─────────────────────┘
-          └─────────────────┘
+Stellar RPC
+    │
+    ▼
+EventSubscriber.poll()
+    ├─ all contracts fail ──► handleReconnection() ──► stop or retry
+    └─ success ──► processEvent()
+                       │
+                       ├─ eventRegistry.update() ──► Events API
+                       │
+                       └─ DiscordNotificationService
+                              ├─ success ──► Discord channel
+                              └─ failure after internal retries
+                                   └─ NotificationRetryQueue
+                                        └─ process-local retry
+
+Scheduled notification rows
+    │
+    ▼
+RetryScheduler
+    ├─ claim due row with distributed lock
+    ├─ deliver
+    └─ COMPLETED / PENDING + next_retry_at / FAILED
 ```
 
 **Key invariant**: `eventRegistry` is updated *before* any Discord call. A webhook failure never causes an event to be dropped from the API.
@@ -170,6 +210,18 @@ All values are set via environment variables (see `listener/.env.example`).
 | `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org:443` | Stellar RPC endpoint |
 | `DISCORD_WEBHOOK_URL` | *(unset)* | Full Discord webhook URL; Discord integration is disabled if omitted |
 | `DISCORD_WEBHOOK_ID` | *(unset)* | Webhook ID used for log correlation; required alongside `DISCORD_WEBHOOK_URL` |
+| `RETRY_QUEUE_PROCESS_INTERVAL_MS` | `5000` | How often the in-memory Discord retry queue runs |
+| `RETRY_MAX_RETRIES` | `5` | Maximum in-memory retry attempts |
+| `RETRY_SCHEDULER_ENABLED` | `true` | Enables database-backed retry scheduling |
+| `RETRY_SCHEDULER_POLL_INTERVAL_MS` | `15000` | How often persisted due retries are checked |
+| `RETRY_SCHEDULER_LOCK_TIMEOUT_MS` | `60000` | Distributed-lock lease before a retry is considered stale |
+| `RETRY_SCHEDULER_BATCH_SIZE` | `10` | Maximum persisted retries processed per scheduler tick |
+| `RETRY_BASE_DELAY_MS` | `5000` | Base exponential-backoff delay in milliseconds |
+| `RETRY_MULTIPLIER` | `2` | Exponential-backoff growth factor |
+| `RETRY_MAX_DELAY_MS` | `3600000` | Maximum backoff delay in milliseconds |
+| `RETRY_JITTER` | `true` | Adds ±25% jitter to retry delays |
+| `RETRY_POLICY_MAX_ATTEMPTS` | *(unset)* | Optional hard ceiling on total delivery attempts |
+| `RETRY_POLICY_RETRYABLE_FAILURE_TYPES` | *(default transient set)* | Comma-separated failure types eligible for retry |
 
 ### Example `.env` for high-availability
 
@@ -200,12 +252,16 @@ The listener uses structured JSON logging (`logger` from `utils/logger.ts`). All
 |---|---|---|
 | Successful poll | `info` | `Received events` |
 | Discord notification sent | `info` | `Discord notification sent successfully` |
+| Discord send queued for retry | `warn` | `Discord notification failed, adding to retry queue` |
+| Retry queue item exhausted | `error` | `Notification permanently failed after max retries` |
+| Retry scheduler started | `info` | `RetryScheduler started` |
+| Persisted retry succeeded | `info` | `Retry succeeded` |
+| Persisted retry permanently failed | `error` | `Notification failed permanently, not retried` |
 | Partial contract failure | `error` | `Error fetching events for contract` |
 | All contracts failed | `error` | `Error polling for events` |
 | Reconnection scheduled | `warn` | `Attempting to reconnect` |
 | Max retries exceeded | `error` | `Max reconnection attempts exceeded, stopping service` |
 | Discord webhook failed | `error` | `Discord webhook failed` |
-| Discord failure (non-fatal) | `warn` | `Failed to send Discord notification, event will still be processed` |
 | Invalid event payload skipped | `warn` | `Skipping invalid event payload` |
 
 ### Watching reconnection attempts
@@ -279,6 +335,26 @@ grep "Discord webhook failed" listener.log | tail -20
    # Output includes: status, statusText, error body, webhookId
    ```
 4. If the webhook was deleted, create a new one in Discord, update `.env`, and restart.
+5. Check `NotificationRetryQueue` logs for `Notification queued for retry`,
+   `Retrying failed notification`, and terminal failure messages. The queue is
+   process-local; restart it only to resume new event delivery, not to replay
+   previously queued items.
+
+### Scheduled notification remains pending or failed
+
+**Symptom**: A database-backed scheduled notification does not reach `COMPLETED`.
+
+**Steps**:
+1. Confirm `RETRY_SCHEDULER_ENABLED=true`.
+2. Inspect the row's `status`, `retry_count`, `max_retries`, `next_retry_at`,
+   and `last_error`.
+3. Check `notification_execution_log` for the latest attempt and error.
+4. Verify that `RETRY_POLICY_RETRYABLE_FAILURE_TYPES` includes the failure class.
+   Permanent classes such as `auth_error`, `not_found`, `client_error`, and
+   `configuration_error` are intentionally not retried by default.
+5. If a transient outage caused the failure, re-enable the scheduler and allow
+   the next due-retry poll to claim the row. Do not manually alter retry state
+   unless the operator has reviewed the row and its execution history.
 
 ---
 

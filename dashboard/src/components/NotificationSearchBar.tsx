@@ -17,7 +17,8 @@ export const NotificationSearchBar = memo(function NotificationSearchBar() {
   const setStatusFilter = useEventStore((s) => s.setStatusFilter);
   const setDateFrom = useEventStore((s) => s.setDateFrom);
   const setDateTo = useEventStore((s) => s.setDateTo);
-  const setTxHashFilter = useEventStore((s) => s.setTxHashFilter);
+  const setTxHashFilter = useEventStore((state) => state.setTxHashFilter);
+  const setCategoryFilter = useEventStore((state) => state.setCategoryFilter);
 
   // Local state for the text input so debounce doesn't block typing
   const [inputValue, setInputValue] = useState(filters.search);
@@ -151,6 +152,7 @@ export const NotificationSearchBar = memo(function NotificationSearchBar() {
       {/* Clear all */}
       {(inputValue ||
         txHashInput ||
+        filters.category !== 'all' ||
         filters.status !== 'all' ||
         filters.dateFrom ||
         filters.dateTo) && (
@@ -161,6 +163,7 @@ export const NotificationSearchBar = memo(function NotificationSearchBar() {
             setInputValue('');
             setTxHashInput('');
             setTxHashFilter('');
+            setCategoryFilter('all');
             setStatusFilter('all');
             setDateFrom('');
             setDateTo('');

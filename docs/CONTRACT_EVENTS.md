@@ -185,6 +185,36 @@ Emitted when a notification template is updated.
 * **Topics**: `template_id: BytesN<32>`
 * **Data**: `name: String`
 
+### `InvitationCreated`
+Emitted when a group creator issues a membership invitation with an expiry deadline.
+* **Topics**: `creator: Address`, `category: NotificationCategory`, `priority: NotificationPriority`
+* **Data**: `invitation_id: BytesN<32>`, `group_id: BytesN<32>`, `invitee: Address`, `expires_at: u64`
+
+### `InvitationAccepted`
+Emitted when an invitee accepts an unexpired group membership invitation.
+* **Topics**: `invitee: Address`, `category: NotificationCategory`, `priority: NotificationPriority`
+* **Data**: `invitation_id: BytesN<32>`, `group_id: BytesN<32>`
+
+### `SubmissionCreated`
+Emitted when a contributor creates a submission against a bounty task.
+* **Topics**: `submitter: Address`, `category: NotificationCategory`, `priority: NotificationPriority`
+* **Data**: `submission_id: BytesN<32>`, `task_id: BytesN<32>`
+
+### `SubmissionReviewStatusChanged`
+Emitted whenever a submission's review status changes.
+* **Topics**: `submission_id: BytesN<32>`, `reviewer: Address`, `category: NotificationCategory`, `priority: NotificationPriority`
+* **Data**: `task_id: BytesN<32>`, `old_status: ReviewStatus`, `new_status: ReviewStatus`
+
+### `TaskMetadataUpdated`
+Emitted when a task owner saves a correction to task metadata.
+* **Topics**: `task_id: BytesN<32>`, `updater: Address`, `category: NotificationCategory`, `priority: NotificationPriority`
+* **Data**: `updated_at: u64`
+
+### `GroupMemberWithdrawn`
+Emitted when a group member withdraws their own membership.
+* **Topics**: `group_id: BytesN<32>`, `member: Address`, `category: NotificationCategory`, `priority: NotificationPriority`
+* **Data**: `remaining_member_count: u32`
+
 ---
 
 ## 3. Drift Validation

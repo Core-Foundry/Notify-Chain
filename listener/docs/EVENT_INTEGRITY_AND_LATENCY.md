@@ -9,7 +9,7 @@ Issues: #1121 (database integrity), #1120 (latency breakdown)
 | Table                       | Constraint                                                        |
 | --------------------------- | ----------------------------------------------------------------- |
 | `processed_events`          | `UNIQUE (fingerprint)` (existing)                                 |
-| `processed_events`          | `UNIQUE (contract_address, event_id)` via `ux_processed_events_contract_event` |
+| `processed_events`          | `UNIQUE (network, contract_address, event_id)` via `ux_processed_events_network_contract_event` |
 | `polling_cursors`           | `UNIQUE (contract_address)` (existing)                            |
 | `event_processing_timings`  | `FOREIGN KEY (processed_event_id) → processed_events(id) ON DELETE CASCADE`, `UNIQUE (processed_event_id)`, non-negative `CHECK`s |
 | `api_idempotency_keys`      | `UNIQUE (scope, idempotency_key)`; completed rows must carry a response |
@@ -21,17 +21,17 @@ Foreign keys are enforced: the connection always runs
 
 * **New databases** get every object from `schema.sql`.
 * **Existing databases:** `schema.sql` creates the new tables
-  (`IF NOT EXISTS`). The `processed_events` unique index is applied by
-  `Database.applyEventIntegrityConstraints()`, which first audits for
-  duplicate `(contract_address, event_id)` rows. A clean table gets the
-  constraint. A table with legacy duplicates keeps every row and logs an
-  error, so startup is never blocked and no data is deleted.
-* **Migration 008** (`008-event-integrity-constraints.ts`) applies the same
+  (`IF NOT EXISTS`). Legacy `processed_events` rows receive network `unknown`.
+  The unique index is applied by `Database.applyEventIntegrityConstraints()`
+  only after auditing duplicate `(network, contract_address, event_id)` rows.
+  Duplicates abort bootstrap; no rows are deleted or rewritten.
+* **Migration 009** (`008-event-integrity-constraints.ts`) applies the same
   objects through the migration runner. It is additive only (no table rebuild,
-  no row changes), runs inside a transaction, is idempotent, and **aborts**
-  with a count if duplicates exist. To resolve duplicates, keep one row per
-  `(contract_address, event_id)` and re-run. `down` removes only the objects
-  008 created.
+  aside from adding a missing `network` column with `unknown` for legacy rows),
+  runs inside a transaction, is idempotent, and **aborts** with a count if
+  duplicates exist. Resolve duplicates within each network before retrying.
+  Rollback restores the prior global uniqueness rule and therefore can fail
+  safely if cross-network duplicate IDs have since been recorded.
 
 ### Transaction boundaries
 
@@ -47,8 +47,8 @@ Foreign keys are enforced: the connection always runs
 * returns the callback's result.
 
 Event persistence uses single atomic statements wherever possible:
-`claimEvent`, `completeEvent` (now one upsert instead of an UPDATE followed by
-a separate INSERT), `recordRedetection` and `recordStageTimings`.
+`claimEvent`, `completeEvent` and `recordProcessedEvent` (each a single upsert),
+`recordRedetection` and `recordStageTimings`.
 
 ## Event processing latency breakdown (#1120)
 

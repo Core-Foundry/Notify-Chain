@@ -3,10 +3,15 @@ import * as StellarSDK from '@stellar/stellar-sdk';
 export { getAppVersion } from '../utils/app-version';
 import { APP_VERSION } from '../utils/app-version';
 import { eventRegistry } from '../store/event-registry';
+import type { DisplayEvent } from '../types/display-event';
 import { preferenceStore } from '../store/preference-store';
 import { PreferencesUpdateInput } from '../types/preferences';
 import { NotificationAPI } from '../services/notification-api';
 import { ApiCredentialService } from '../services/api-credential-service';
+import {
+  rpcThrottleController,
+  type RpcThrottleSnapshot,
+} from '../services/rpc-throttle-controller';
 import { handleCredentialRoutes } from './credentials-api';
 import { authorizeRequest, principalClientId, type AuthPrincipal } from './api-key-auth';
 import {
@@ -16,6 +21,8 @@ import {
   DestinationValidationError,
 } from '../services/destination-service';
 import { handleDestinationRoutes, resolveDestinationOwnerId } from './destinations-api';
+import { handleContractRoutes } from './contracts-api';
+import { ContractSubscriptionRegistry } from '../services/contract-subscription-registry';
 import { authorizeRequest, type AuthPrincipal } from './api-key-auth';
 import { NotificationType } from '../types/scheduled-notification';
 import { ScheduleValidationError, toScheduleValidationResponse } from '../services/schedule-validator';
@@ -26,17 +33,23 @@ import {
 } from '../utils/timezone';
 import logger from '../utils/logger';
 import { generateRequestId, resolveCorrelationId } from '../utils/request-id';
+import { getCorrelationId } from '../utils/correlation-context';
+import { runWithRequestCorrelation } from '../middleware/correlation';
 import { TemplateService } from '../services/template-service';
 import { handleTemplateRoutes } from './template-routes';
 import { sendOk, sendErr, sendJson, ErrorCode } from '../utils/response';
 import { normalizePaginationParams } from '../utils/pagination';
+import { resolveEventOutputFormat, sendEvents, sendUnsupportedFormat } from './event-serializers';
+import { handleEventAggregationRequest } from './event-aggregation-api';
+import { EventAggregationService } from '../services/event-aggregation-service';
+import { handleEventRecordRequest } from './event-record-api';
+import { EventRecordRetrievalService } from '../services/event-record-retrieval';
 import {
   handleApiError,
   handleOperationalError,
   handleQueryTimeout,
   ApiError,
 } from './error-handler';
-import { applyRequestIdMiddleware } from '../middleware/request-id';
 import { validateContentType, getMimeType } from '../middleware/content-type';
 import { NotificationHistoryService } from '../services/notification-history';
 import { SearchSuggestionService } from '../services/search-suggestion';
@@ -93,6 +106,7 @@ import { handleArchiveRequest } from './archive-api';
 import { handleBackfillRequest } from './backfill-api';
 import type { LedgerRangeBackfillController } from '../services/ledger-range-backfill';
 import { handleDeliveryMetricsRequest } from './delivery-metrics-api';
+import { EVENT_SOURCE_HEALTH_PATH, handleEventSourceHealthRequest } from './event-source-health-api';
 import { ArchiveStore } from '../services/archive-store';
 import { ArchiveService } from '../services/archive-service';
 import { NotificationMetricsStore } from '../services/notification-metrics-store';
@@ -105,6 +119,7 @@ import { SecurityAuditService } from '../services/security-audit';
 import { validatePayload, Schemas } from '../middleware/request-validator';
 import { parseLedgerRangeParams } from '../utils/ledger-range-validator';
 import { ValidationError, validationErrorBody, isValidStellarContractId } from '../utils/validation';
+import { parseEventSortParams } from '../utils/event-query-sort';
 import { ResponseTimeMiddleware } from '../middleware/response-time';
 import { addSecurityHeaders } from '../middleware/security-headers';
 import { DEFAULT_MAX_BODY_BYTES, enforceBodyLimit } from '../middleware/body-limit';
@@ -118,15 +133,42 @@ import { ProviderHealthResult } from '../types/provider-capabilities';
 import { EVENT_STREAM_PATH, handleEventStream } from './event-stream';
 import { resolveLocalDateTime } from '../services/local-schedule';
 import { redactSensitiveFields } from '../utils/redact';
+import {
+  CURRENT_EVENT_METADATA_VERSION,
+  mapEventMetadata,
+  SUPPORTED_EVENT_METADATA_VERSIONS,
+  UnsupportedEventMetadataVersionError,
+} from '../utils/event-metadata-mapping';
+import { applyResponseCompression } from '../middleware/response-compression';
 
 export interface EventsServerOptions {
   port: number;
+  /** HTTP response compression settings. Disabled responses remain available uncompressed. */
+  responseCompression?: {
+    enabled?: boolean;
+    thresholdBytes?: number;
+  };
   corsOrigin?: string;
   isProduction?: boolean;
   stellarRpcUrl: string;
   stellarNetwork?: string;
+  /** Additional network identifiers accepted by event query routes. */
+  networkIdentifiers?: string[];
+  /** Maximum number of event IDs accepted by GET /api/events/batch (1-1000). */
+  maxEventBatchSize?: number;
   stellarNetworkPassphrase?: string;
   contractAddresses?: ContractConfig[];
+  /**
+   * Runtime registry of supported contract monitoring configurations (#1317).
+   * When provided it supersedes {@link EventsServerOptions.contractAddresses}
+   * for the status endpoint and serves the /api/contracts registry API.
+   */
+  contractRegistry?: ContractSubscriptionRegistry | null;
+   * Event aggregation service backing GET /api/events/aggregations (#1318).
+   * Holds the configured aggregation window; omitted falls back to the
+   * process-wide default service.
+   */
+  eventAggregationService?: EventAggregationService | null;
   discordWebhookUrl?: string;
   webhookSecrets?: WebhookSecret[];
   apiKeys?: Array<{ key: string; name?: string }>;
@@ -205,10 +247,10 @@ export interface EventsServerOptions {
   /** Optional DataExportService override for administrative exports (#850). */
   dataExportService?: DataExportService | null;
   /**
-   * Optional SSE feed at GET /api/events/stream. Omitted or disabled leaves
-   * that path as 404 so existing poll clients are unchanged.
+   * Unified active/archived event record retrieval service (#1319). Omitted
+   * or null leaves the endpoint returning 503.
    */
-  eventStream?: { enabled: boolean; heartbeatMs?: number } | null;
+  eventRecordRetrieval?: EventRecordRetrievalService | null;
 }
 
 type ServiceStatus = 'ok' | 'error' | 'not_configured';
@@ -236,6 +278,53 @@ interface HealthResponse {
 
 const HEALTH_TIMEOUT_MS = 5000;
 const NETWORK_TIP_CACHE_TTL_MS = 2000;
+const DEFAULT_EVENT_BATCH_SIZE = 100;
+const MAX_EVENT_BATCH_SIZE = 1000;
+
+function mapEventsForResponse(
+  events: DisplayEvent[],
+  res: http.ServerResponse,
+  requestId: string,
+  correlationId: string,
+): DisplayEvent[] | null {
+  try {
+    return events.map((event) => {
+      if (
+        event.metadataVersion === undefined &&
+        event.rawTxMetadata === undefined &&
+        event.txMetadata === undefined
+      ) {
+        return event;
+      }
+
+      const mapped = mapEventMetadata(
+        event.metadataVersion ?? 1,
+        event.rawTxMetadata !== undefined ? event.rawTxMetadata : event.txMetadata,
+      );
+      return { ...event, ...mapped };
+    });
+  } catch (error) {
+    if (error instanceof UnsupportedEventMetadataVersionError) {
+      sendErr(
+        res,
+        422,
+        error.message,
+        'UNSUPPORTED_METADATA_VERSION',
+        {
+          version: error.version,
+          supportedVersions: SUPPORTED_EVENT_METADATA_VERSIONS,
+          currentVersion: CURRENT_EVENT_METADATA_VERSION,
+        },
+        correlationId,
+      );
+      return null;
+    }
+
+    logger.error('Failed to map event metadata for response', { error, requestId, correlationId });
+    sendErr(res, 500, 'Event metadata could not be mapped', ErrorCode.INTERNAL_ERROR, undefined, correlationId);
+    return null;
+  }
+}
 
 type IndexingStatus = 'synced' | 'syncing' | 'degraded';
 
@@ -251,6 +340,12 @@ interface IndexingHealthResponse {
    */
   processingDelayMs: number | null;
   lastIngestedAt: string | null;
+  /**
+   * Adaptive Stellar RPC throttle state (#1255): counters for detected
+   * provider rate-limit responses, the pause currently in force, and the
+   * effective poll interval. Null when adaptive handling is not configured.
+   */
+  rpcThrottle: RpcThrottleSnapshot | null;
   detail?: string;
 }
 
@@ -381,9 +476,13 @@ async function buildStatusResponse(options: EventsServerOptions): Promise<{
     error?: string;
   }>;
   timestamp: string;
+  rpcThrottle: RpcThrottleSnapshot | null;
 }> {
+  const contractConfigsForStatus = options.contractRegistry
+    ? options.contractRegistry.getContractConfigs()
+    : (options.contractAddresses ?? []);
   const contractStatuses = await Promise.all(
-    (options.contractAddresses ?? []).map(async (contractConfig) => {
+    contractConfigsForStatus.map(async (contractConfig) => {
       const status = await getContractPauseStatus(contractConfig.address, options.stellarRpcUrl);
       return {
         address: contractConfig.address,
@@ -395,6 +494,9 @@ async function buildStatusResponse(options: EventsServerOptions): Promise<{
   return {
     timestamp: new Date().toISOString(),
     contracts: contractStatuses,
+    rpcThrottle: rpcThrottleController.isEnabled()
+      ? rpcThrottleController.snapshot()
+      : null,
   };
 }
 
@@ -516,6 +618,44 @@ function isRateLimitExempt(pathname: string): boolean {
 }
 
 export function createEventsServer(options: EventsServerOptions): http.Server {
+  const configuredNetworks = [
+    ...(options.stellarNetwork ? [options.stellarNetwork] : []),
+    ...(options.networkIdentifiers ?? []),
+  ].map((network) => network.trim().toLowerCase());
+  if (configuredNetworks.some((network) => network.length === 0)) {
+    throw new RangeError('networkIdentifiers must contain non-empty identifiers');
+  }
+  const configuredNetworkIdentifiers = new Set(configuredNetworks);
+  const maxEventBatchSize = options.maxEventBatchSize ?? DEFAULT_EVENT_BATCH_SIZE;
+  if (
+    !Number.isInteger(maxEventBatchSize) ||
+    maxEventBatchSize < 1 ||
+    maxEventBatchSize > MAX_EVENT_BATCH_SIZE
+  ) {
+    throw new RangeError(`maxEventBatchSize must be an integer between 1 and ${MAX_EVENT_BATCH_SIZE}`);
+  }
+  const resolveNetworkQuery = (
+    url: URL,
+  ): { network?: string; error?: string } => {
+    const network = url.searchParams.get('network');
+    if (network === null) return {};
+    const normalizedNetwork = network.trim().toLowerCase();
+    if (!normalizedNetwork || !configuredNetworkIdentifiers.has(normalizedNetwork)) {
+      return { error: `Unknown network identifier: ${network}` };
+    }
+    return { network: normalizedNetwork };
+  };
+  const rejectUnknownNetwork = (
+    networkQuery: { network?: string; error?: string },
+    res: http.ServerResponse,
+    correlationId: string,
+  ): boolean => {
+    if (!networkQuery.error) return false;
+    sendErr(res, 400, networkQuery.error, ErrorCode.BAD_REQUEST, {
+      supportedNetworks: [...configuredNetworkIdentifiers],
+    }, correlationId);
+    return true;
+  };
   const corsOrigin = options.corsOrigin ?? 'http://localhost:5173';
   validateCsrfSecret(options.csrfSecret ?? process.env.CSRF_SECRET);
   const historyService = new NotificationHistoryService();
@@ -554,14 +694,27 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
       : new ResponseTimeMiddleware({ slowRequestThresholdMs: options.slowRequestThresholdMs });
 
   const server = http.createServer(async (req, res) => {
+    applyResponseCompression(req, res, {
+      enabled:
+        options.responseCompression?.enabled ??
+        process.env.API_RESPONSE_COMPRESSION_ENABLED !== 'false',
+      thresholdBytes:
+        options.responseCompression?.thresholdBytes ??
+        (process.env.API_RESPONSE_COMPRESSION_THRESHOLD_BYTES
+          ? Number(process.env.API_RESPONSE_COMPRESSION_THRESHOLD_BYTES)
+          : undefined),
+    });
+  const server = http.createServer((req, res) => {
+    // Request-ID + correlation context (#686, #1305). This assigns (or
+    // validates+reuses) requestId and correlationId, echoes both response
+    // headers, and runs the entire request inside AsyncLocalStorage so every
+    // downstream log, error envelope, and background job shares the context.
+    void runWithRequestCorrelation(req, res, async (context) => {
+    const { requestId, correlationId } = context;
     addSecurityHeaders(res, {
       isProduction: options.isProduction ?? process.env.NODE_ENV === 'production',
     });
 
-    // Request-ID middleware (#686): assigns (or validates+reuses) a requestId
-    // and resolves a correlationId for every request, stamping both onto the
-    // response headers. See listener/src/middleware/request-id.ts.
-    const { requestId, correlationId } = applyRequestIdMiddleware(req, res);
     const startTime = Date.now();
 
     // Start response-time tracking for this request (#491)
@@ -751,6 +904,16 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
       return;
     }
 
+    if (
+      await handleContractRoutes(req, res, url, {
+        contractRegistry: options.contractRegistry,
+        credentialService: options.credentialService,
+        apiKeys: options.apiKeys,
+      })
+    ) {
+      return;
+    }
+
     // GET /health
     if (req.method === 'GET' && url.pathname === '/health') {
       buildHealthResponse(options)
@@ -808,6 +971,32 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
       return;
     }
 
+    // GET /api/events/aggregations?groupBy=method|category&windowMs=<ms>
+    //
+    // Groups the events available in the registry by contract method or
+    // notification category over the configured window (#1318). Dispatched
+    // before the /api/events prefix handler below so the more specific
+    // path wins.
+    if (
+      handleEventAggregationRequest(
+        req,
+        res,
+        url,
+        { service: options.eventAggregationService },
+    // GET /api/events/records/:eventId — unified active/archived retrieval (#1319)
+    // Dispatched before the /api/events prefix handler so the specific sub-path wins.
+    if (
+      await handleEventRecordRequest(
+        req,
+        res,
+        url,
+        { retrieval: options.eventRecordRetrieval },
+        { requestId, correlationId, startTime },
+      )
+    ) {
+      return;
+    }
+
     // GET /api/events/history?fromLedger=<n>&toLedger=<n>
     //
     // Returns events from the in-process registry whose ledger number falls
@@ -815,36 +1004,80 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
     // required; the range must be well-formed and must not exceed
     // MAX_LEDGER_RANGE (10 000) ledgers.
     if (req.method === 'GET' && url.pathname === '/api/events/history') {
+      const outputFormat = resolveEventOutputFormat(url.searchParams.get('format'));
+      if (!outputFormat.ok) {
+        sendUnsupportedFormat(res, outputFormat.requested);
+        return;
+      }
       const fromParam = url.searchParams.get('fromLedger');
       const toParam = url.searchParams.get('toLedger');
+      const networkQuery = resolveNetworkQuery(url);
+      if (rejectUnknownNetwork(networkQuery, res, correlationId)) return;
+      const sortByParam =
+        url.searchParams.get('sortBy') ??
+        url.searchParams.get('sort') ??
+        url.searchParams.get('sortField');
+      const sortOrderParam =
+        url.searchParams.get('sortOrder') ??
+        url.searchParams.get('order') ??
+        url.searchParams.get('direction');
 
       let range: { startLedger: number; endLedger: number };
+      let sortOptions;
       try {
         range = parseLedgerRangeParams(fromParam, toParam);
+        sortOptions = parseEventSortParams(sortByParam, sortOrderParam);
       } catch (err) {
         if (err instanceof ValidationError) {
-          sendErr(res, 400, 'Invalid ledger range', ErrorCode.BAD_REQUEST, validationErrorBody(err));
+          sendErr(
+            res,
+            400,
+            err.issues.some((issue) => issue.field === 'sortBy' || issue.field === 'sortOrder')
+              ? 'Invalid event sorting'
+              : 'Invalid ledger range',
+            ErrorCode.BAD_REQUEST,
+            validationErrorBody(err),
+          );
         } else {
           sendErr(res, 400, 'Invalid ledger range', ErrorCode.BAD_REQUEST);
         }
         return;
       }
 
-      const events = eventRegistry.getEventsByLedgerRange(range.startLedger, range.endLedger);
+      const events =
+        networkQuery.network === undefined
+          ? eventRegistry.getEventsByLedgerRange(range.startLedger, range.endLedger)
+          : eventRegistry.getEventsByLedgerRange(
+              range.startLedger,
+              range.endLedger,
+              networkQuery.network,
+            );
+      const responseEvents = mapEventsForResponse(events, res, requestId, correlationId);
+      if (!responseEvents) return;
+      const events = eventRegistry.getEventsByLedgerRange(
+        range.startLedger,
+        range.endLedger,
+        sortOptions,
+      );
 
       logger.info('Handling GET /api/events/history', {
         requestId,
         correlationId,
         startLedger: range.startLedger,
         endLedger: range.endLedger,
+        network: networkQuery.network ?? null,
         returned: events.length,
       });
 
-      sendOk(res, 200, {
+      sendEvents(res, outputFormat.format, events, {
         count: events.length,
         startLedger: range.startLedger,
         endLedger: range.endLedger,
+        network: networkQuery.network ?? null,
+        events: responseEvents,
         events,
+        sortBy: sortOptions.sortBy,
+        sortOrder: sortOptions.sortOrder,
       });
 
       logger.info('GET /api/events/history complete', {
@@ -852,6 +1085,7 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         correlationId,
         startLedger: range.startLedger,
         endLedger: range.endLedger,
+        network: networkQuery.network ?? null,
         returned: events.length,
         durationMs: Date.now() - startTime,
       });
@@ -864,25 +1098,193 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
       return;
     }
 
+    // GET /api/events/batch?ids=<event-id>[,<event-id>...]
+    if (req.method === 'GET' && url.pathname === '/api/events/batch') {
+      const requestedIds = url.searchParams
+        .getAll('ids')
+        .flatMap((value) => value.split(','))
+        .map((eventId) => eventId.trim());
+      if (requestedIds.length === 0 || requestedIds.some((eventId) => eventId.length === 0)) {
+        sendErr(res, 400, 'At least one non-empty event ID is required', ErrorCode.BAD_REQUEST, {
+          parameter: 'ids',
+        }, correlationId);
+        return;
+      }
+      if (requestedIds.length > maxEventBatchSize) {
+        sendErr(
+          res,
+          400,
+          `Batch size exceeds the configured maximum of ${maxEventBatchSize}`,
+          ErrorCode.BAD_REQUEST,
+          { maxBatchSize: maxEventBatchSize, requestedCount: requestedIds.length },
+          correlationId,
+        );
+        return;
+      }
+
+      const networkQuery = resolveNetworkQuery(url);
+      if (rejectUnknownNetwork(networkQuery, res, correlationId)) return;
+
+      const events =
+        networkQuery.network === undefined
+          ? eventRegistry.getEventsByIds(requestedIds)
+          : eventRegistry.getEventsByIds(requestedIds, networkQuery.network);
+      const responseEvents = mapEventsForResponse(events, res, requestId, correlationId);
+      if (!responseEvents) return;
+
+      const uniqueIds = [...new Set(requestedIds)];
+      const matchedIds = new Set(responseEvents.map((event) => event.eventId));
+      const missingIds = uniqueIds.filter((eventId) => !matchedIds.has(eventId));
+      sendOk(res, 200, {
+        count: responseEvents.length,
+        requestedCount: uniqueIds.length,
+        network: networkQuery.network ?? null,
+        missingIds,
+        events: responseEvents,
+      });
+      return;
+    }
+
     // GET /api/events
     if (req.method === 'GET' && url.pathname.startsWith('/api/events')) {
+      const outputFormat = resolveEventOutputFormat(url.searchParams.get('format'));
+      if (!outputFormat.ok) {
+        sendUnsupportedFormat(res, outputFormat.requested);
+        return;
+      }
+    if (req.method === 'GET' && url.pathname === '/api/events') {
+      const networkQuery = resolveNetworkQuery(url);
+      if (rejectUnknownNetwork(networkQuery, res, correlationId)) return;
       const limitParam = url.searchParams.get('limit');
       const parsedLimit = limitParam ? parseInt(limitParam, 10) : undefined;
+      const offsetParam = url.searchParams.get('offset');
+      const parsedOffset = offsetParam ? parseInt(offsetParam, 10) : undefined;
+      const sortByParam =
+        url.searchParams.get('sortBy') ??
+        url.searchParams.get('sort') ??
+        url.searchParams.get('sortField');
+      const sortOrderParam =
+        url.searchParams.get('sortOrder') ??
+        url.searchParams.get('order') ??
+        url.searchParams.get('direction');
+      let sortOptions;
+      try {
+        sortOptions = parseEventSortParams(sortByParam, sortOrderParam);
+      } catch (err) {
+        if (err instanceof ValidationError) {
+          sendErr(
+            res,
+            400,
+            'Invalid event sorting',
+            ErrorCode.BAD_REQUEST,
+            validationErrorBody(err),
+          );
+        } else {
+          sendErr(res, 400, 'Invalid event sorting', ErrorCode.BAD_REQUEST);
+        }
+        return;
+      }
       const paginationParams = normalizePaginationParams(
-        parsedLimit !== undefined && !Number.isNaN(parsedLimit) ? parsedLimit : undefined
+        parsedLimit !== undefined && !Number.isNaN(parsedLimit) ? parsedLimit : undefined,
+        parsedOffset !== undefined && !Number.isNaN(parsedOffset) ? parsedOffset : undefined,
       );
-      const events = eventRegistry.getEvents(paginationParams.limit);
+      const events =
+        networkQuery.network === undefined
+          ? eventRegistry.getEvents(paginationParams.limit)
+          : eventRegistry.getEvents(paginationParams.limit, networkQuery.network);
+      const responseEvents = mapEventsForResponse(events, res, requestId, correlationId);
+      if (!responseEvents) return;
+      const count =
+        networkQuery.network === undefined
+          ? eventRegistry.count()
+          : eventRegistry.count(networkQuery.network);
+      const events = eventRegistry.getEvents(paginationParams.limit, paginationParams.offset);
+      const totalCount = eventRegistry.count();
+      const pagination = buildPaginationMetadata(
+        totalCount,
+        paginationParams.limit,
+        paginationParams.offset,
+      );
+      const fieldsParam = url.searchParams.get('fields');
+      let selectedFields: string[] | undefined;
+      if (fieldsParam !== null) {
+        selectedFields = fieldsParam.split(',').map((f) => f.trim()).filter(Boolean);
+        const allowed = new Set([
+          'eventId', 'contractAddress', 'eventName', 'ledger', 'type',
+          'topic', 'value', 'txHash', 'receivedAt', 'notificationStatus', 'relatedNotificationId',
+        ]);
+        const invalid = selectedFields.filter((f) => !allowed.has(f));
+        if (invalid.length > 0) {
+          sendErr(res, 400, 'Invalid fields requested', ErrorCode.BAD_REQUEST, {
+            invalid,
+            allowed: Array.from(allowed),
+          });
+          return;
+        }
+        if (selectedFields.length === 0) {
+          sendErr(res, 400, 'fields must include at least one field', ErrorCode.BAD_REQUEST);
+          return;
+        }
+      }
+      const events = eventRegistry.getEvents(paginationParams.limit).map((event) => {
+        if (!selectedFields) return event;
+        const picked: Record<string, unknown> = {};
+        for (const field of selectedFields) {
+          if (field in (event as Record<string, unknown>)) {
+            picked[field] = (event as Record<string, unknown>)[field];
+          }
+        }
+        return picked;
+      });
 
-      logger.info('Handling GET /api/events', { requestId, correlationId, limit: paginationParams.limit });
+      logger.info('Handling GET /api/events', { requestId, correlationId, limit: paginationParams.limit, fields: selectedFields });
+      const events = eventRegistry.getEvents(paginationParams.limit, sortOptions);
 
-      sendOk(res, 200, { count: eventRegistry.count(), events });
+      logger.info('Handling GET /api/events', {
+        requestId,
+        correlationId,
+        limit: paginationParams.limit,
+        network: networkQuery.network ?? null,
+      });
+
+      sendOk(res, 200, { count, network: networkQuery.network ?? null, events: responseEvents });
+        offset: paginationParams.offset,
+      });
+
+      sendOk(res, 200, {
+        count: totalCount,
+        events,
+        pagination: {
+          ...pagination,
+          page: Math.floor(paginationParams.offset / paginationParams.limit) + 1,
+          totalCount,
+          hasNext: paginationParams.offset + events.length < totalCount,
+        },
+        sortBy: sortOptions.sortBy,
+        sortOrder: sortOptions.sortOrder,
+      });
+
+      sendEvents(res, outputFormat.format, events, { count: eventRegistry.count(), events });
+      sendOk(res, 200, {
+        count: eventRegistry.count(),
+        events,
+        sortBy: sortOptions.sortBy,
+        sortOrder: sortOptions.sortOrder,
+      });
 
       logger.info('GET /api/events complete', {
         requestId,
         correlationId,
-        returned: events.length,
+        returned: responseEvents.length,
+        network: networkQuery.network ?? null,
         durationMs: Date.now() - startTime,
       });
+      return;
+    }
+
+    // GET /api/indexing/source-health — healthy / stale / unavailable (#1309)
+    if (req.method === 'GET' && url.pathname === EVENT_SOURCE_HEALTH_PATH) {
+      await handleEventSourceHealthRequest(res, { rpcUrl: options.stellarRpcUrl });
       return;
     }
 
@@ -913,6 +1315,9 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         processingDelayMs,
         lastIngestedAt: ingestion.lastIngestedAt
           ? new Date(ingestion.lastIngestedAt).toISOString()
+          : null,
+        rpcThrottle: rpcThrottleController.isEnabled()
+          ? rpcThrottleController.snapshot()
           : null,
         detail: derived.detail ?? networkTip.errorDetail,
       };
@@ -1276,7 +1681,7 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         logger.warn('Rejected non-admin access to audit history', {
           requestId,
           correlationId,
-          actor: principal?.name ?? principal?.id ?? 'unknown',
+          actor: (principal ? principalClientId(principal) : undefined) ?? 'unknown',
         });
         sendErr(res, 403, 'Forbidden: administrator role required', ErrorCode.FORBIDDEN);
         return;
@@ -1338,7 +1743,7 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         );
 
         const records = rows.map((row) => {
-          const redacted = redactSensitiveFields(row) as Record<string, unknown>;
+          const redacted = redactValue(row) as Record<string, unknown>;
           const ts = redacted.timestamp;
           return {
             ...redacted,
@@ -1611,18 +2016,14 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
                     : NotificationType.WEBHOOK;
             }
           }
-          }
-
-          }
 
           let executeAt: Date;
-          let timezone: string = data.timeZone ?? 'UTC';
-          let metadata = data.metadata;
           // Normalized timezone reported back in the response (#1162). Local
           // schedules echo the IANA zone the client supplied; a plain
           // `executeAt` is already an absolute instant, stored and reported
           // in UTC.
           let timezone = 'UTC';
+          let metadata = data.metadata;
           if (data.timeZone != null || data.localDateTime != null) {
             if (typeof data.timeZone !== 'string' || typeof data.localDateTime !== 'string') {
               res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -2145,6 +2546,63 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
         .catch((error) => {
           logger.error('Failed to release missed schedule', { error, requestId, correlationId, id });
           sendErr(res, 500, (error as Error).message, ErrorCode.INTERNAL_ERROR);
+        });
+      return;
+    }
+
+    // GET /api/notifications/dead-letter — list permanently failed notifications.
+    if (req.method === 'GET' && url.pathname === '/api/notifications/dead-letter') {
+      if (!requireApiKey()) return;
+      if (!options.notificationAPI) {
+        sendErr(res, 503, 'Scheduler not enabled', ErrorCode.SERVICE_UNAVAILABLE);
+        return;
+      }
+
+      options.notificationAPI
+        .getDeadLetterQueue()
+        .then((entries) => {
+          sendOk(res, 200, { entries, total: entries.length });
+        })
+        .catch((error) => {
+          logger.error('Failed to get dead-letter queue', {
+            error,
+            requestId,
+            correlationId,
+          });
+          handleOperationalError(res, error, { requestId, correlationId });
+        });
+      return;
+    }
+
+    // POST /api/notifications/dead-letter/:id/retry — manually reprocess one entry.
+    const deadLetterRetryMatch = url.pathname.match(
+      /^\/api\/notifications\/dead-letter\/(\d+)\/retry$/,
+    );
+    if (req.method === 'POST' && deadLetterRetryMatch) {
+      if (!requireApiKey()) return;
+      if (!options.notificationAPI) {
+        sendErr(res, 503, 'Scheduler not enabled', ErrorCode.SERVICE_UNAVAILABLE);
+        return;
+      }
+
+      const id = parseInt(deadLetterRetryMatch[1], 10);
+      options.notificationAPI
+        .retryDeadLetterNotification(id, requestId)
+        .then((requeued) => {
+          if (!requeued) {
+            sendErr(res, 404, 'Dead-letter entry not found', ErrorCode.NOT_FOUND);
+            return;
+          }
+          sendOk(res, 200, { id, requeued: true });
+        })
+        .catch((error) => {
+          logger.error('Failed to reprocess dead-letter entry', {
+            error,
+            requestId,
+            correlationId,
+            id,
+          });
+          handleOperationalError(res, error, { requestId, correlationId });
         });
       return;
     }
@@ -2946,6 +3404,18 @@ export function createEventsServer(options: EventsServerOptions): http.Server {
     });
     sendErr(res, 404, 'Not found', ErrorCode.NOT_FOUND);
     responseTime.finish(req, res, requestId, 404);
+    }).catch((error) => {
+      const correlationId = getCorrelationId();
+      logger.error('Unhandled error in events server request', {
+        error: error instanceof Error ? error.message : String(error),
+        correlationId,
+      });
+      if (!res.headersSent) {
+        handleApiError(res, error, undefined, correlationId);
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
   });
 
   if (rateLimiter) {

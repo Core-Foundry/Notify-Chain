@@ -96,8 +96,13 @@ fn test_schedule_minimum_valid_lifetime_succeeds() {
     let creator = test_env.users.get(0).unwrap().clone();
 
     let id = make_id(&test_env.env, 3);
-    let result =
-        client.try_schedule_notification(&id, &creator, &1u64, &notification_title(&test_env.env), &NotificationPriority::Medium);
+    let result = client.try_schedule_notification(
+        &id,
+        &creator,
+        &1u64,
+        &notification_title(&test_env.env),
+        &NotificationPriority::Medium,
+    );
     assert!(
         result.is_ok(),
         "scheduling with the minimum valid ttl (1 second) must succeed"
@@ -112,8 +117,13 @@ fn test_schedule_zero_lifetime_rejected() {
     let creator = test_env.users.get(0).unwrap().clone();
 
     let id = make_id(&test_env.env, 4);
-    let result =
-        client.try_schedule_notification(&id, &creator, &0u64, &notification_title(&test_env.env), &NotificationPriority::Medium);
+    let result = client.try_schedule_notification(
+        &id,
+        &creator,
+        &0u64,
+        &notification_title(&test_env.env),
+        &NotificationPriority::Medium,
+    );
     assert!(result.is_err(), "zero ttl_seconds must be rejected");
 }
 
@@ -170,7 +180,13 @@ fn test_extend_to_exactly_max_lifetime_succeeds() {
     // Schedule at created_at=1000 with ONE_HOUR TTL.
     test_env.env.ledger().set_timestamp(1_000);
     let id = make_id(&test_env.env, 10);
-    client.schedule_notification(&id, &creator, &ONE_HOUR, &notification_title(&test_env.env), &NotificationPriority::Medium);
+    client.schedule_notification(
+        &id,
+        &creator,
+        &ONE_HOUR,
+        &notification_title(&test_env.env),
+        &NotificationPriority::Medium,
+    );
 
     // Extend so that total lifetime = MAX_LIFETIME exactly.
     let extension = MAX_LIFETIME - ONE_HOUR;
@@ -193,7 +209,13 @@ fn test_extend_one_second_over_max_lifetime_rejected() {
 
     test_env.env.ledger().set_timestamp(1_000);
     let id = make_id(&test_env.env, 11);
-    client.schedule_notification(&id, &creator, &ONE_HOUR, &notification_title(&test_env.env), &NotificationPriority::Medium);
+    client.schedule_notification(
+        &id,
+        &creator,
+        &ONE_HOUR,
+        &notification_title(&test_env.env),
+        &NotificationPriority::Medium,
+    );
 
     // Extension that would make total lifetime = MAX_LIFETIME + 1.
     let extension = MAX_LIFETIME - ONE_HOUR + 1;
@@ -213,7 +235,13 @@ fn test_extend_by_zero_seconds_rejected() {
 
     test_env.env.ledger().set_timestamp(1_000);
     let id = make_id(&test_env.env, 12);
-    client.schedule_notification(&id, &creator, &ONE_HOUR, &notification_title(&test_env.env), &NotificationPriority::Medium);
+    client.schedule_notification(
+        &id,
+        &creator,
+        &ONE_HOUR,
+        &notification_title(&test_env.env),
+        &NotificationPriority::Medium,
+    );
 
     let result = client.try_extend_notification_expiry(&id, &creator, &0u64);
     assert!(
@@ -231,7 +259,13 @@ fn test_extend_by_absurd_seconds_rejected() {
 
     test_env.env.ledger().set_timestamp(1_000);
     let id = make_id(&test_env.env, 13);
-    client.schedule_notification(&id, &creator, &ONE_HOUR, &notification_title(&test_env.env), &NotificationPriority::Medium);
+    client.schedule_notification(
+        &id,
+        &creator,
+        &ONE_HOUR,
+        &notification_title(&test_env.env),
+        &NotificationPriority::Medium,
+    );
 
     let result = client.try_extend_notification_expiry(&id, &creator, &u64::MAX);
     assert!(result.is_err(), "extending by u64::MAX must be rejected");

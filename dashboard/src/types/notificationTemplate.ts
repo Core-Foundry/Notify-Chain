@@ -28,3 +28,10 @@ export interface UpdateNotificationTemplateInput {
   variables?: string[];
   metadata?: Record<string, unknown>;
 }
+
+
+export type TemplateChannelType = 'email' | 'slack' | 'discord' | 'webhook' | 'in_app';
+
+export interface TemplateEventPayload {
+  [key: string]: unknown;
+}

@@ -1,10 +1,14 @@
 import { memo, type KeyboardEvent } from 'react';
 import type { BlockchainEvent } from '../types/event';
+import { formatRelativeTimestamp, formatTimestamp } from '../utils/formatTime';
+import { formatPayloadPreview } from '../utils/payloadViewer';
+import { getEventBadgeClass, isKnownEventType } from '../utils/eventTypeMapping';
 import { formatRelativeTimestamp, formatTimestamp, formatUtcTimestamp } from '../utils/formatTime';
 import { formatNumber } from '../utils/formatNumber';
 import { useActiveTimeZone } from '../store/timezoneStore';
 import { useActiveLocale } from '../store/localeStore';
 import { CopyButton } from './CopyButton';
+import { BookmarkButton } from './BookmarkButton';
 
 export type EventCardVariant = 'compact' | 'expanded';
 
@@ -98,17 +102,33 @@ function IdValue({ value, label }: { value: string; label: string }) {
   );
 }
 
+/** Always-string payload rendering so object-shaped values stay inspectable (#612). */
+function payloadPreviewText(value: unknown): string {
+  return formatPayloadPreview(value).preview;
+}
+
+function CompactCard({
+  event,
+  onClick,
+}: {
+  event: BlockchainEvent;
+  onClick?: (e: BlockchainEvent) => void;
+}) {
 function CompactCard({ event, onClick }: { event: BlockchainEvent; onClick?: (e: BlockchainEvent) => void }) {
   const timeZone = useActiveTimeZone();
   const locale = useActiveLocale();
   const displayName = event.eventName ?? event.type;
-  const badgeClass = getEventBadgeClass(event.eventName);
+  // Badge presentation keys off the event name; a null name intentionally
+  // falls back to the neutral default badge (#504).
+  const badgeClass = getEventBadgeClass(event.eventName ?? null);
+  const isKnown = isKnownEventType(event.eventName ?? event.type);
   const Wrapper = onClick ? 'div' : 'article';
 
   return (
     <Wrapper
       className={`event-card event-card--compact${onClick ? ' event-card--clickable' : ''}`}
       data-event-id={event.eventId}
+      data-event-type-known={isKnown ? 'true' : 'false'}
       onClick={onClick ? () => onClick(event) : undefined}
       role={onClick ? 'group' : undefined}
       tabIndex={onClick ? 0 : undefined}
@@ -120,6 +140,7 @@ function CompactCard({ event, onClick }: { event: BlockchainEvent; onClick?: (e:
         <span className="event-card__ledger" data-raw={event.ledger}>
           Ledger {formatNumber(event.ledger, locale)}
         </span>
+        <BookmarkButton event={event} />
       </div>
       <div className="event-card__meta">
         <span className="event-card__address" title={event.contractAddress}>
@@ -134,6 +155,8 @@ function CompactCard({ event, onClick }: { event: BlockchainEvent; onClick?: (e:
         </span>
       </div>
       <div className="event-card__details">
+        <span className="event-card__value-preview" title={payloadPreviewText(event.value)}>
+          Value: {payloadPreviewText(event.value)}
         <span className="event-card__value-preview" data-raw={event.value} title={event.value}>
           Value: {formatNumber(event.value, locale)}
         </span>
@@ -158,14 +181,18 @@ function ExpandedCard({
   const timeZone = useActiveTimeZone();
   const locale = useActiveLocale();
   const displayName = event.eventName ?? event.type;
+  const badgeClass = getEventBadgeClass(event.eventName ?? null);
+  const isKnown = isKnownEventType(event.eventName ?? event.type);
   const badgeClass = getEventBadgeClass(event.eventName);
   const explorerUrl = getEventExplorerUrl(event);
   const Wrapper = onClick ? 'div' : 'article';
+  const topics = Array.isArray(event.topic) ? event.topic : [];
 
   return (
     <Wrapper
       className={`event-card event-card--expanded${onClick ? ' event-card--clickable' : ''}`}
       data-event-id={event.eventId}
+      data-event-type-known={isKnown ? 'true' : 'false'}
       onClick={onClick ? () => onClick(event) : undefined}
       role={onClick ? 'group' : undefined}
       tabIndex={onClick ? 0 : undefined}
@@ -175,7 +202,14 @@ function ExpandedCard({
       <div className="event-card__header">
         <h3 className="event-card__title">{displayName}</h3>
         <span className={`event-card__badge ${badgeClass}`}>{event.type}</span>
+        <BookmarkButton event={event} />
       </div>
+
+      {!isKnown && (
+        <p className="event-card__unknown-note">
+          Unrecognized event type: {displayName}. Raw payload remains inspectable below.
+        </p>
+      )}
 
       <div className="event-card__body">
         <dl className="event-card__fields">
@@ -187,9 +221,10 @@ function ExpandedCard({
           {event.txHash && (
             <div className="event-card__field">
               <dt>Tx Hash</dt>
-              <dd title={event.txHash}>
-                {event.txHash}
+              <dd className="event-card__id-value" title={event.txHash}>
+                <span className="event-card__id-text">{shortenAddress(event.txHash)}</span>
                 <CopyButton value={event.txHash} label="transaction hash" size="xs" />
+                <CopyButton value={event.txHash} label="tx hash" size="xs" />
                 {explorerUrl && (
                   <a
                     className="event-card__explorer-link"
@@ -210,20 +245,22 @@ function ExpandedCard({
 
           <div className="event-card__field">
             <dt>Value</dt>
+            <dd className="event-card__payload" title={payloadPreviewText(event.value)}>
+              {payloadPreviewText(event.value)}
             <dd className="event-card__payload" data-raw={event.value} title={event.value}>
               {formatNumber(event.value, locale)}
               <CopyButton value={event.value} label="value" size="xs" />
             </dd>
           </div>
 
-          {event.topic.length > 0 && (
+          {topics.length > 0 && (
             <div className="event-card__field">
               <dt>Topics</dt>
               <dd>
                 <ul className="event-card__topics">
-                  {event.topic.map((t, i) => (
+                  {topics.map((t, i) => (
                     <li key={i} className="event-card__topic-item">
-                      {t}
+                      {String(t)}
                     </li>
                   ))}
                 </ul>

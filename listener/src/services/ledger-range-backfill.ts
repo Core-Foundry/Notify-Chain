@@ -46,6 +46,8 @@ export interface LedgerRangeBackfillControllerOptions {
   backfillConfig: BackfillConfig;
   deduplicationService: EventDeduplicationService;
   discordService?: DiscordNotificationService | null;
+  /** Network identifier attached to recovered events. */
+  network?: string;
   /** Maximum number of ledgers a single operation may cover. */
   maxLedgerRange?: number;
   /** Primarily for tests: override construction of the underlying runner. */
@@ -175,6 +177,7 @@ export class LedgerRangeBackfillController {
       config,
       this.options.deduplicationService,
       this.options.discordService ?? null,
+      { network: this.options.network },
     );
   }
 
