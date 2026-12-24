@@ -18,6 +18,12 @@ import {
   validateEventPayload,
 } from '../utils/event-utils';
 import { parseEventSchemaVersion } from '../utils/event-schema-version';
+import {
+  createEventProcessingProvenance,
+  type EventProcessingProvenance,
+  type IngestionPath,
+  type ProcessingStage,
+} from './event-provenance';
 
 /** RPC event types this listener already accepts and passes through unchanged. */
 export const SUPPORTED_RPC_EVENT_TYPES = ['contract', 'system', 'diagnostic'] as const;
@@ -26,6 +32,10 @@ export type SupportedRpcEventType = (typeof SUPPORTED_RPC_EVENT_TYPES)[number];
 
 export interface NormalizationContext {
   contractAddress: string;
+  /** Optional provenance origin supplied by the ingestion pipeline. */
+  network?: string;
+  ingestionPath?: IngestionPath;
+  processingStages?: ProcessingStage[];
 }
 
 export interface NormalizedEvent {
@@ -42,6 +52,8 @@ export interface NormalizedEvent {
   baseEventName: string | null;
   /** Contract event schema version (1 for unsuffixed names). */
   eventSchemaVersion: number;
+  /** Processing origin and stages, when the ingestion context provides it. */
+  provenance?: EventProcessingProvenance;
 }
 
 export type NormalizationResult =
@@ -114,6 +126,18 @@ export function normalizeSorobanEvent(
   const payloadVersion = version.found && version.version !== undefined ? version.version : null;
   const txHash = typeof raw.txHash === 'string' && raw.txHash.length > 0 ? raw.txHash : null;
   const schema = parseEventSchemaVersion(eventName);
+  const provenance =
+    context.network && context.ingestionPath
+      ? createEventProcessingProvenance(
+          {
+            network: context.network,
+            contract: context.contractAddress.trim(),
+            ledger: raw.ledger,
+            ingestionPath: context.ingestionPath,
+          },
+          context.processingStages ?? ['payload-validation', 'event-normalization'],
+        )
+      : null;
 
   return {
     ok: true,
@@ -129,6 +153,7 @@ export function normalizeSorobanEvent(
       payloadVersion,
       baseEventName: schema.baseEventName,
       eventSchemaVersion: schema.schemaVersion,
+      provenance: provenance ?? undefined,
     },
   };
 }

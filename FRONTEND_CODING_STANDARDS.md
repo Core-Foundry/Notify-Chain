@@ -448,6 +448,8 @@ See `src/components/preferences/PreferencesPage.test.tsx` for a complete example
 
 ## Additional Resources
 
+- [Frontend State Management Conventions](FRONTEND_STATE_MANAGEMENT.md) — Zustand stores, React Context, hook-local state, API data flow, optimistic updates, localStorage rules (#1399)
+- [Frontend Architecture Guide](FRONTEND_ARCHITECTURE.md) — Directory structure, routing, component catalogue, and step-by-step contributor guides
 - [React Documentation](https://react.dev/)
 - [TypeScript Documentation](https://www.typescriptlang.org/docs/)
 - [Tailwind CSS Documentation](https://tailwindcss.com/docs)

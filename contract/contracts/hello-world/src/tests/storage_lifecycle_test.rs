@@ -29,7 +29,13 @@ fn set_now(env: &Env, timestamp: u64) {
     env.ledger().set_timestamp(timestamp);
 }
 
-fn schedule(client: &AutoShareContractClient, env: &Env, id: &BytesN<32>, creator: &Address, ttl: u64) {
+fn schedule(
+    client: &AutoShareContractClient,
+    env: &Env,
+    id: &BytesN<32>,
+    creator: &Address,
+    ttl: u64,
+) {
     client.schedule_notification(
         id,
         creator,

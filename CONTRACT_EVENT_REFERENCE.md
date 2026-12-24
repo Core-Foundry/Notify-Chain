@@ -11,6 +11,11 @@
 > `get_event_schema_version()` for the current version. See
 > [docs/EVENT_SCHEMA_VERSIONING.md](docs/EVENT_SCHEMA_VERSIONING.md) for the
 > versioning rules and compatibility guarantees (#1122).
+>
+> **TypeScript decoding examples:** runnable decoders that map every event
+> structure below to application-level objects live in
+> [docs/CONTRACT_EVENT_DECODING_TYPESCRIPT.md](docs/CONTRACT_EVENT_DECODING_TYPESCRIPT.md)
+> and [`examples/event-decoding/`](examples/event-decoding/) (#1352).
 
 ---
 

@@ -26,10 +26,8 @@ export type Tab =
   | 'destinations'
   | 'rpc-benchmark'
   | 'contract-detail'
-  | 'event-detail';
-  | 'transaction-trace'
-  | 'contract-detail';
-
+  | 'event-detail'
+  | 'transaction-trace';
 export interface NavItem {
   id: Tab;
   label: string;

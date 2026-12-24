@@ -16,6 +16,7 @@ import {
   RpcRateLimitConfig,
   RpcFallbackConfig,
   EventBatchingConfig,
+  EventAggregationConfig,
   DigestConfig,
   LocalizationConfig,
 } from './types';
@@ -33,6 +34,7 @@ import {
   DEFAULT_RETRYABLE_FAILURE_TYPES,
   parseRetryableFailureTypes,
 } from './services/retry-policy';
+import { resolveRetryBackoffConfig } from './utils/retry-backoff-config';
 import type { CircuitBreakerConfig } from './services/circuit-breaker';
 import {
   SUPPORTED_LOG_FORMATS,
@@ -71,6 +73,7 @@ function trimEnv(name: string): string | undefined {
 // Keep this list in sync with the "Required" column in
 // ENVIRONMENT_VARIABLES_AND_SECRETS.md.
 const REQUIRED_ENV_VARS = ['CONTRACT_ADDRESSES'];
+export const MAX_EVENT_BATCH_SIZE = 1000;
 
 function validateRequiredEnvVars(): void {
   const missing = REQUIRED_ENV_VARS.filter((name) => !trimEnv(name));
@@ -310,7 +313,6 @@ function loadCleanupConfig(): AppCleanupConfig {
       executionLogs: parseOptionalIntegerEnv('EXECUTION_LOG_RETENTION_MS'),
       rateLimitEvents: parseOptionalIntegerEnv('RATE_LIMIT_EVENT_RETENTION_MS'),
     },
-    notificationRetentionMs: parseIntegerEnv('NOTIFICATION_RETENTION_MS', String(7 * 24 * 60 * 60 * 1000)),
     notificationRetentionMs: parseIntegerEnv(
       'NOTIFICATION_RETENTION_MS',
       String(7 * 24 * 60 * 60 * 1000),
@@ -333,10 +335,23 @@ function loadAnalyticsConfig(): AnalyticsConfig {
   };
 }
 
+/**
+ * Event aggregation settings (#1318). The window is the aggregation period
+ * used by GET /api/events/aggregations; per-request `windowMs` overrides
+ * are validated against the same bounds at the route.
+ */
+function loadEventAggregationConfig(): EventAggregationConfig {
+  return {
+    windowMs: parseStrictIntegerEnv(
+      'EVENT_AGGREGATION_WINDOW_MS',
+      String(60 * 60 * 1000),
+    ),
+  };
+}
+
 function loadRetrySchedulerConfig(policy: RetryPolicyOptions): RetrySchedulerOptions {
   return {
     enabled: trimEnv('RETRY_SCHEDULER_ENABLED') !== 'false',
-    webhookTimeoutMs: parseIntegerEnv('WEBHOOK_DELIVERY_TIMEOUT_MS', '10000'),
     pollIntervalMs: parseIntegerEnv('RETRY_SCHEDULER_POLL_INTERVAL_MS', '15000'),
     lockTimeoutMs: parseIntegerEnv('RETRY_SCHEDULER_LOCK_TIMEOUT_MS', '60000'),
     processorId: trimEnv('RETRY_SCHEDULER_PROCESSOR_ID'),
@@ -351,10 +366,6 @@ function loadRetrySchedulerConfig(policy: RetryPolicyOptions): RetrySchedulerOpt
     // types are worth retrying.
     maxAttempts: policy.maxAttempts,
     retryableFailureTypes: policy.retryableFailureTypes,
-    webhookTimeoutMs: parseIntegerEnv(
-      'WEBHOOK_TIMEOUT_MS',
-      String(DEFAULT_WEBHOOK_TIMEOUT_MS)
-    ),
     webhookTimeoutMs: parseIntegerEnv('WEBHOOK_TIMEOUT_MS', String(DEFAULT_WEBHOOK_TIMEOUT_MS)),
   };
 }
@@ -450,6 +461,11 @@ function loadBackfillConfig(): BackfillConfig {
  * resource consumption.
  *
  * Default: enabled, 10 requests per second, burst of 20, 1s throttle delay.
+ *
+ * Adaptive provider-throttle handling (#1255) is configured alongside the
+ * token bucket: RPC_RATE_LIMIT_ADAPTIVE (on unless "false"), a jittered
+ * exponential backoff schedule for throttle pauses, a Retry-After honour
+ * ceiling, and a ceiling for the adaptive poll interval.
  */
 function loadRpcRateLimitConfig(): RpcRateLimitConfig {
   return {
@@ -457,6 +473,15 @@ function loadRpcRateLimitConfig(): RpcRateLimitConfig {
     maxRequestsPerSecond: parseIntegerEnv('RPC_RATE_LIMIT_MAX_REQUESTS_PER_SECOND', '10'),
     burstSize: parseIntegerEnv('RPC_RATE_LIMIT_BURST_SIZE', '20'),
     throttleDelayMs: parseIntegerEnv('RPC_RATE_LIMIT_THROTTLE_DELAY_MS', '1000'),
+    adaptivePolling: trimEnv('RPC_RATE_LIMIT_ADAPTIVE') !== 'false',
+    maxPollIntervalMs: parseIntegerEnv('RPC_RATE_LIMIT_MAX_POLL_INTERVAL_MS', '300000'),
+    maxRetryAfterMs: parseIntegerEnv('RPC_RATE_LIMIT_RETRY_AFTER_MAX_MS', '60000'),
+    backoff: {
+      initialDelayMs: parseIntegerEnv('RPC_RATE_LIMIT_BACKOFF_INITIAL_MS', '1000'),
+      multiplier: parseIntegerEnv('RPC_RATE_LIMIT_BACKOFF_MULTIPLIER', '2'),
+      maxDelayMs: parseIntegerEnv('RPC_RATE_LIMIT_BACKOFF_MAX_MS', '60000'),
+      jitter: trimEnv('RPC_RATE_LIMIT_JITTER') !== 'false',
+    },
   };
 }
 
@@ -590,6 +615,7 @@ export function loadConfig(): Config {
       timingBufferMs: parseIntegerEnv('SCHEDULER_TIMING_BUFFER_MS', '60000'),
       recoveryPolicy: parseScheduleRecoveryPolicy(),
       missedSchedulePolicy: parseMissedSchedulePolicy(trimEnv('SCHEDULER_MISSED_POLICY')),
+      maxSchedulingHorizonMs: loadMaxSchedulingHorizonMs(),
     },
     retryScheduler: loadRetrySchedulerConfig(retryPolicy),
     retryPolicy,
@@ -611,6 +637,7 @@ export function loadConfig(): Config {
     eventBatching: loadEventBatchingConfig(),
     digest: loadDigestConfig(),
     localization: loadLocalizationConfig(),
+    eventAggregation: loadEventAggregationConfig(),
   };
 }
 
@@ -681,13 +708,6 @@ export function validateConfig(config: Config): void {
           );
         }
       } catch {
-        errors.push(
-          `Fallback RPC URL at index ${idx} is not a valid URL (received: "${fbUrl}").`
-        );
-            `Fallback RPC URL at index ${idx} must use HTTP or HTTPS protocol (received: "${url.protocol}").`,
-          );
-        }
-      } catch {
         // The raw value is not echoed: a malformed URL may still embed a credential.
         errors.push(`Fallback RPC URL at index ${idx} is not a valid URL.`);
       }
@@ -747,6 +767,11 @@ export function validateConfig(config: Config): void {
 
   if (config.eventBatchSize < 1) {
     errors.push(`EVENT_BATCH_SIZE must be >= 1 (received: ${config.eventBatchSize}).`);
+  }
+  if (config.eventBatchSize > MAX_EVENT_BATCH_SIZE) {
+    errors.push(
+      `EVENT_BATCH_SIZE must be <= ${MAX_EVENT_BATCH_SIZE} (received: ${config.eventBatchSize}).`,
+    );
   }
 
   if (config.maxReconnectAttempts < 1) {
@@ -1067,6 +1092,58 @@ export function validateConfig(config: Config): void {
       errors.push(
         `RPC_RATE_LIMIT_THROTTLE_DELAY_MS must be >= 0 ` +
           `(received: ${config.rpcRateLimit.throttleDelayMs}).`,
+      );
+    }
+
+    // ── Adaptive provider throttling (#1255) ──────────────────────────────
+    if (config.rpcRateLimit.adaptivePolling === false && config.rpcRateLimit.backoff) {
+      errors.push(
+        'RPC_RATE_LIMIT_ADAPTIVE cannot be false while RPC_RATE_LIMIT_BACKOFF_* variables are set; ' +
+          'remove the backoff overrides or re-enable adaptive throttling.',
+      );
+    }
+    if (
+      config.rpcRateLimit.maxRetryAfterMs !== undefined &&
+      config.rpcRateLimit.maxRetryAfterMs < 0
+    ) {
+      errors.push(
+        `RPC_RATE_LIMIT_RETRY_AFTER_MAX_MS must be >= 0 ` +
+          `(received: ${config.rpcRateLimit.maxRetryAfterMs}).`,
+      );
+    }
+    if (
+      config.rpcRateLimit.maxPollIntervalMs !== undefined &&
+      config.rpcRateLimit.maxPollIntervalMs < config.pollIntervalMs
+    ) {
+      errors.push(
+        `RPC_RATE_LIMIT_MAX_POLL_INTERVAL_MS must be >= POLL_INTERVAL_MS ` +
+          `(${config.pollIntervalMs}); received ${config.rpcRateLimit.maxPollIntervalMs}.`,
+      );
+    }
+    if (config.rpcRateLimit.backoff) {
+      try {
+        resolveRetryBackoffConfig(config.rpcRateLimit.backoff);
+      } catch (err) {
+        errors.push(`RPC_RATE_LIMIT_BACKOFF_* invalid: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  // ── Event aggregation (#1318) ──────────────────────────────────────────────
+  if (config.eventAggregation) {
+    if (
+      !Number.isInteger(config.eventAggregation.windowMs) ||
+      config.eventAggregation.windowMs < 1_000
+    ) {
+      errors.push(
+        `EVENT_AGGREGATION_WINDOW_MS must be an integer >= 1000 ms ` +
+          `(received: ${config.eventAggregation.windowMs}).`,
+      );
+    }
+    if (config.eventAggregation.windowMs > 30 * 24 * 60 * 60 * 1000) {
+      errors.push(
+        `EVENT_AGGREGATION_WINDOW_MS must be <= 2592000000 ms (30 days) ` +
+          `(received: ${config.eventAggregation.windowMs}).`,
       );
     }
   }

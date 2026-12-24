@@ -22,7 +22,7 @@ Stores a complete record of all processed blockchain events.
 **Key Fields**:
 - `event_id` - Event ID from blockchain RPC
 - `contract_address` - Which contract emitted the event
-- `fingerprint` - Composite key for fast lookups (contract:event_id)
+- `fingerprint` - SHA-256 key derived from the configured event identity scope
 - `ledger_number` - Ledger where event occurred
 - `is_reorg_duplicate` - Flag indicating reorg duplication
 - `reorg_detection_count` - How many times this event reappeared
@@ -182,6 +182,35 @@ Add these metrics to your monitoring dashboards:
             │ Save cursor & ledger   │
             └────────────────────────┘
 ```
+
+### Deduplication identity scopes
+
+`EventDeduplicationService` accepts an optional `scope` constructor option.
+The default (`default`) preserves existing identity rules: contract address +
+event ID, with network included when the service is configured with a network.
+Supported explicit scopes are:
+
+| Scope                    | Identity attributes                       | Notes                                                      |
+| ------------------------ | ----------------------------------------- | ---------------------------------------------------------- |
+| `event`                  | event ID                                  | Treats matching IDs from any contract/network as the same event. |
+| `contract-event`         | contract address + event ID               | Ignores network; use only when one database covers a single network. |
+| `network-event`          | network + event ID                        | Requires a configured network; ignores contract address.  |
+| `network-contract-event` | network + contract address + event ID     | Requires a configured network; fully isolates the identity. |
+
+For example:
+
+```typescript
+const deduplicationService = new EventDeduplicationService(db, {
+  network: config.stellarNetwork,
+  scope: 'network-contract-event',
+});
+```
+
+Identity components are serialized in a fixed attribute order and SHA-256
+hashed. Network-scoped policies reject a missing or empty network rather than
+collapsing events into an ambiguous scope. When changing a deployed service's
+scope, existing rows retain their original fingerprints; the new scope does
+not retroactively merge or rewrite those records.
 
 ## Troubleshooting Guide
 
