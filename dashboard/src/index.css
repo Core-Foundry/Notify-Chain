@@ -10595,6 +10595,100 @@ textarea {
   color: #1a1a2e;
 }
 
+/* ==========================================================================
+   Interface density (#1297)
+   The root carries data-density="compact|comfortable|spacious". Text scales
+   through the root font size (every rem-based size follows), and the main
+   dashboard surfaces read spacing from shared density tokens.
+   ========================================================================== */
+/* Comfortable is the baseline: the existing component styles apply unchanged. */
+html[data-density="compact"] {
+  font-size: 93.75%;
+  --density-gap: 10px;
+  --density-pad-y: 10px;
+  --density-pad-x: 12px;
+  --density-control-height: 30px;
+}
+
+html[data-density="spacious"] {
+  font-size: 106.25%;
+  --density-gap: 22px;
+  --density-pad-y: 24px;
+  --density-pad-x: 26px;
+  --density-control-height: 44px;
+}
+
+html[data-density="compact"] :is(
+    .network-health,
+    .dashboard-activity,
+    .indexing-health,
+    .contract-status-card
+  ),
+html[data-density="spacious"] :is(
+    .network-health,
+    .dashboard-activity,
+    .indexing-health,
+    .contract-status-card
+  ) {
+  padding: var(--density-pad-y) var(--density-pad-x);
+}
+
+html[data-density="compact"] :is(
+    .dashboard-activity,
+    .dashboard-activity__groups,
+    .network-health__details,
+    .indexing-health,
+    .notification-summary,
+    .contract-statuses__list
+  ),
+html[data-density="spacious"] :is(
+    .dashboard-activity,
+    .dashboard-activity__groups,
+    .network-health__details,
+    .indexing-health,
+    .notification-summary,
+    .contract-statuses__list
+  ) {
+  gap: var(--density-gap);
+}
+
+html[data-density="compact"] :is(
+    .pagination-controls__button,
+    .event-explorer__retry-button,
+    .dashboard-activity__view-button
+  ),
+html[data-density="spacious"] :is(
+    .pagination-controls__button,
+    .event-explorer__retry-button,
+    .dashboard-activity__view-button
+  ) {
+  min-height: var(--density-control-height);
+}
+
+/* The virtualized table window needs fixed row heights per density. Below 641px
+   rows stack into cards (see the 640px breakpoint) and keep their natural height. */
+@media (min-width: 641px) {
+  .event-explorer__table-window > .event-explorer__row {
+    box-sizing: border-box;
+    height: var(--event-row-height, 88px);
+    overflow: hidden;
+  }
+}
+
+.event-explorer__table-wrapper--spacious .event-explorer__table-header {
+  padding-block: 22px;
+}
+
+.event-explorer__table-wrapper--spacious .event-explorer__row {
+  padding-block: 24px;
+}
+
+/* ==========================================================================
+   Event table column customization (#1293)
+   ========================================================================== */
+.event-explorer__columns-list {
+  display: grid;
+  gap: 6px;
 /* ── Investigation tools layout (#1284, #1285) ── */
 .event-explorer__tools {
   display: grid;
@@ -10711,6 +10805,64 @@ textarea {
   list-style: none;
 }
 
+.event-explorer__columns-option {
+  flex-wrap: wrap;
+}
+
+.event-explorer__columns-label {
+  cursor: pointer;
+}
+
+.event-explorer__columns-move {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.event-explorer__columns-move-button {
+  min-width: 28px;
+  padding: 2px 6px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.event-explorer__columns-move-button:disabled,
+.event-explorer__columns-reset:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.event-explorer__contract-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+[data-theme="light"] .event-explorer__columns-options {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.15);
+}
+
+[data-theme="light"] .event-explorer__columns-legend,
+[data-theme="light"] .event-explorer__columns-note {
+  color: #4b5563;
+}
+
+/* ==========================================================================
+   RPC latency visualization (#1295)
+   ========================================================================== */
+.rpc-latency {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.rpc-latency__header {
+  display: flex;
+  align-items: baseline;
 .watchlist__item {
   display: flex;
   align-items: center;
@@ -10801,6 +10953,296 @@ textarea {
   gap: 12px;
 }
 
+.rpc-latency__title {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.rpc-latency__unit,
+.rpc-latency__latest-label,
+.rpc-latency__stats dt,
+.rpc-latency__note,
+.rpc-latency__empty {
+  font-size: 0.8rem;
+  color: #9aa0a6;
+}
+
+.rpc-latency__latest {
+  margin: 8px 0 4px;
+}
+
+.rpc-latency__latest-value {
+  font-size: 1.25rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.rpc-latency__chart {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  overflow: visible;
+}
+
+.rpc-latency__line {
+  stroke: #60a5fa;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.rpc-latency__point {
+  fill: #60a5fa;
+}
+
+.rpc-latency__threshold {
+  stroke: #eab308;
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.rpc-latency__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 8px 0 0;
+}
+
+.rpc-latency__stats dd {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.rpc-latency__note,
+.rpc-latency__empty {
+  margin: 8px 0 0;
+}
+
+[data-theme="light"] .rpc-latency__unit,
+[data-theme="light"] .rpc-latency__latest-label,
+[data-theme="light"] .rpc-latency__stats dt,
+[data-theme="light"] .rpc-latency__note,
+[data-theme="light"] .rpc-latency__empty {
+  color: #4b5563;
+}
+
+[data-theme="light"] .rpc-latency__line {
+  stroke: #1d4ed8;
+}
+
+[data-theme="light"] .rpc-latency__point {
+  fill: #1d4ed8;
+}
+
+[data-theme="light"] .rpc-latency__threshold {
+  stroke: #a16207;
+}
+
+/* ==========================================================================
+   Event feed grouping by ledger sequence (#1296)
+   ========================================================================== */
+.dashboard-activity__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dashboard-activity__view-toggle {
+  display: inline-flex;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.dashboard-activity__view-button {
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.dashboard-activity__view-button + .dashboard-activity__view-button {
+  border-left: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.dashboard-activity__view-button--active {
+  background: rgba(96, 165, 250, 0.18);
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+.dashboard-activity__groups {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dashboard-activity__group {
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.dashboard-activity__group-header {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.03);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dashboard-activity__group-header::before {
+  content: '▾';
+  font-size: 0.8rem;
+  transition: transform 0.15s ease;
+}
+
+.dashboard-activity__group-header[aria-expanded="false"]::before {
+  transform: rotate(-90deg);
+}
+
+.dashboard-activity__group-ledger {
+  flex: 1;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-activity__group-count {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(96, 165, 250, 0.15);
+  color: #93c5fd;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.dashboard-activity__list--grouped {
+  padding: 8px 14px 12px;
+}
+
+[data-theme="light"] .dashboard-activity__view-button--active,
+[data-theme="light"] .dashboard-activity__group-count {
+  background: rgba(29, 78, 216, 0.1);
+  color: #1d4ed8;
+}
+
+[data-theme="light"] .dashboard-activity__group {
+  border-color: rgba(0, 0, 0, 0.12);
+}
+
+[data-theme="light"] .dashboard-activity__group-header {
+  background: rgba(0, 0, 0, 0.03);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-activity__group-header::before {
+    transition: none;
+  }
+}
+
+/* ==========================================================================
+   Appearance settings (#1297)
+   ========================================================================== */
+.appearance-settings {
+  position: relative;
+}
+
+.appearance-settings__toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  font-size: 0.85rem;
+  list-style: none;
+  cursor: pointer;
+}
+
+.appearance-settings__toggle::-webkit-details-marker {
+  display: none;
+}
+
+.appearance-settings__panel {
+  position: absolute;
+  right: 0;
+  z-index: 20;
+  display: grid;
+  gap: 12px;
+  min-width: 260px;
+  margin-top: 6px;
+  padding: 14px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 10px;
+  background: #111827;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.appearance-settings__group {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.appearance-settings__legend {
+  margin-bottom: 4px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #9aa0a6;
+}
+
+.appearance-settings__option {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 8px;
+  align-items: center;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.appearance-settings__description {
+  grid-column: 2;
+  font-size: 0.75rem;
+  color: #9aa0a6;
+}
+
+.appearance-settings__reset {
+  justify-self: start;
+  padding: 4px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+[data-theme="light"] .appearance-settings__panel {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.15);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+}
+
+[data-theme="light"] .appearance-settings__legend,
+[data-theme="light"] .appearance-settings__description {
+  color: #4b5563;
 .calendar-heatmap__subtitle {
   margin: 2px 0 0;
 }

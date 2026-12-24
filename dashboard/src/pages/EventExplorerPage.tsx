@@ -21,7 +21,6 @@ import {
   type DashboardWidgetId,
   type DashboardWidgetLayout,
 } from '../utils/dashboardWidgetLayout';
-import { EventActivityChart } from '../components/EventActivityChart';
 import { DashboardActivityTimeline } from '../components/DashboardActivityTimeline';
 import { DashboardViewPreferences } from '../components/DashboardViewPreferences';
 import { WatchlistPanel } from '../components/WatchlistPanel';
@@ -47,22 +46,7 @@ import { generateMockEvents } from '../utils/eventData';
 import { restoreWalletSession } from '../services/wallet';
 import type { BlockchainEvent } from '../types/event';
 import { useWalletAccountSync } from '../hooks/useWalletAccountSync';
-import { parseSelectedEventId, buildEventDetailHash } from '../utils/eventUrlState';
-import { EVENT_ID_PARAM, resolveEventRoute } from '../utils/eventUrlState';
-import { EventActivityChart } from '../components/EventActivityChart';
-import { parseSelectedEventId } from '../utils/eventUrlState';
-import {
-  computeEventActivity,
-  DEFAULT_EVENT_ACTIVITY_RANGE,
-  EVENT_ACTIVITY_RANGES,
-  type EventActivityRange,
-} from '../utils/eventActivityData';
-import {
-  DEFAULT_DASHBOARD_PREFERENCES,
-  loadDashboardPreferences,
-  saveDashboardPreferences,
-  type DashboardPreferences,
-} from '../utils/dashboardPreferences';
+import { buildEventDetailHash, EVENT_ID_PARAM, resolveEventRoute } from '../utils/eventUrlState';
 
 const DEFAULT_EVENT_COUNT = 5000;
 const DEFAULT_LIMIT = 12;
@@ -121,8 +105,6 @@ export function EventExplorerPage() {
     useState<DashboardWidgetLayout>(loadDashboardWidgetLayout);
   // Event id from a shared link that does not match any loaded event (#1153).
   const [missingEventId, setMissingEventId] = useState<string | null>(null);
-  const [dashboardPreferences, setDashboardPreferences] =
-    useState<DashboardPreferences>(loadDashboardPreferences);
 
   const events = useEventStore((state) => state.events);
   const setEvents = useEventStore((state) => state.setEvents);
@@ -138,7 +120,6 @@ export function EventExplorerPage() {
   const setDateFrom = useEventStore((state) => state.setDateFrom);
   const setDateTo = useEventStore((state) => state.setDateTo);
   const setCategoryFilter = useEventStore((state) => state.setCategoryFilter);
-  const setSortBy = useEventStore((state) => state.setSortBy);
   // Re-fetch whenever lastFetchedAt is reset to 0 (via invalidateEvents()) so
   // that a successful blockchain status-change transaction is reflected on the
   // next render cycle without requiring a full hard refresh.
@@ -173,7 +154,6 @@ export function EventExplorerPage() {
           setError(null);
           markSyncSuccess();
         }
-      } catch {
       } catch (requestError) {
         if (!cancelled) {
           setEvents(generateMockEvents(DEFAULT_EVENT_COUNT));
@@ -234,10 +214,6 @@ export function EventExplorerPage() {
       clearInterval(intervalId);
     };
   }, [lastFetchedAt, markSyncFailure, markSyncSuccess, setError, setEvents, setLoading]);
-      if (intervalId) clearInterval(intervalId);
-      clearInterval(intervalId);
-    };
-  }, [setEvents, setError, markSyncSuccess, markSyncFailure]);
 
   // Clear stale events and re-fetch whenever the connected wallet address
   // changes (switch or disconnect). This is the fix for issue #175.
@@ -252,7 +228,6 @@ export function EventExplorerPage() {
         setEvents(remoteEvents);
         markSyncSuccess();
       })
-      .catch(() => {
       .catch((requestError) => {
         setEvents(generateMockEvents(DEFAULT_EVENT_COUNT));
         const message = requestError instanceof Error ? requestError.message : String(requestError);
@@ -407,6 +382,8 @@ export function EventExplorerPage() {
 
   const handleOpenEventDetail = useCallback((event: BlockchainEvent) => {
     window.location.hash = buildEventDetailHash(event.eventId);
+  }, []);
+
   const handleDismissMissingEvent = useCallback(() => {
     setMissingEventId(null);
     replaceSelectedEventInUrl(null);
@@ -446,18 +423,6 @@ export function EventExplorerPage() {
 
   const renderEventActivityWidget = useCallback(
     () => (
-            ))}
-          </div>
-        </section>
-      )}
-      <NetworkHealthWidget healthUrl={NETWORK_HEALTH_URL} />
-      <IndexingHealthPanel healthUrl={INDEXING_HEALTH_URL} />
-      <NotificationHealthPanel healthUrl={NOTIFICATION_HEALTH_URL} />
-      <NotificationSummaryPanel apiUrl={NOTIFICATION_HEALTH_URL} />
-
-      <EventFiltersBar />
-      <NotificationSearchBar />
-
       <section className="event-activity" aria-labelledby="event-activity-heading">
         <div className="event-activity__header">
           <h2 id="event-activity-heading">Event Activity</h2>
@@ -485,7 +450,7 @@ export function EventExplorerPage() {
         />
       </section>
     ),
-    [activityRange, eventActivity.buckets, isLoading],
+    [activityRange, eventActivity.buckets, isInitialLoading],
   );
 
   // Widget rendering follows the operator's saved order/visibility (#1280).
@@ -517,6 +482,8 @@ export function EventExplorerPage() {
         <WalletConnectButton />
       </header>
 
+      <NetworkHealthWidget healthUrl={NETWORK_HEALTH_URL} />
+
       <WidgetLayoutPanel layout={widgetLayout} onChange={setWidgetLayout} />
 
       {visibleWidgets.map((widget) => {
@@ -530,23 +497,6 @@ export function EventExplorerPage() {
 
       <EventFiltersBar />
       <NotificationSearchBar />
-
-      <DashboardViewPreferences
-        preferences={dashboardPreferences}
-        onChange={(preferences) => {
-          setDashboardPreferences(preferences);
-          saveDashboardPreferences(preferences);
-        }}
-        onReset={() => {
-          const defaults = {
-            ...DEFAULT_DASHBOARD_PREFERENCES,
-            visibleColumns: [...DEFAULT_DASHBOARD_PREFERENCES.visibleColumns],
-          };
-          setDashboardPreferences(defaults);
-          saveDashboardPreferences(defaults);
-          setSortBy(defaults.defaultSort);
-        }}
-      />
 
       <DashboardActivityTimeline
         events={events}
@@ -628,8 +578,6 @@ export function EventExplorerPage() {
           contractStatuses={contractStatuses}
           onContractClick={handleContractClick}
           onOpenDetail={handleOpenEventDetail}
-          density={dashboardPreferences.density}
-          visibleColumns={dashboardPreferences.visibleColumns}
         />
       ) : (
         <EmptyState
